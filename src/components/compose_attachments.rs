@@ -316,6 +316,38 @@ impl Attachments {
             source: None,
         })
     }
+
+    pub async fn add_files(self: &Rc<Self>, files: &[gtk::gio::File]) -> Result<(), String> {
+        if self.loading.replace(true) {
+            return Err("Attachments are still loading".into());
+        }
+        self.button.set_sensitive(false);
+        if let Some(action) = self.on_loading.borrow().as_ref() {
+            action(true);
+        }
+        let revision = self.revision.get();
+        let mut result = Ok(());
+        for file in files {
+            match self.read(file).await {
+                Ok(item) if self.revision.get() == revision => {
+                    self.items.borrow_mut().push(item);
+                    self.render();
+                    self.changed();
+                }
+                Ok(_) => break,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+        self.loading.set(false);
+        self.button.set_sensitive(true);
+        if let Some(action) = self.on_loading.borrow().as_ref() {
+            action(false);
+        }
+        result
+    }
 }
 
 fn file_count(count: usize) -> String {

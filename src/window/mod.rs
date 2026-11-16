@@ -9,6 +9,7 @@ mod conversation;
 mod dashboard;
 mod drafts;
 mod events;
+mod external;
 mod lifecycle;
 mod list_actions;
 mod lists;
@@ -56,6 +57,7 @@ struct State {
     undo_toast: RefCell<Option<(u64, adw::Toast)>>,
     notification_actions: RefCell<HashMap<(String, u32, u32), models::action_target::ActionTarget>>,
     account: RefCell<Option<Account>>,
+    external_requests: RefCell<Vec<crate::external::Request>>,
     folder: RefCell<String>,
     generation: Cell<u64>,
     selection: Cell<u64>,
@@ -185,6 +187,7 @@ pub fn create(app: &adw::Application, engine: &Rc<crate::application::Engine>) {
     let queue = sender.avatars();
     let avatars = ui::avatars::Avatars::new(move |email| queue.push(email.to_owned()));
     let state = State::new(shell, sender, ui::expansion::Expansion::load(), avatars);
+    state.install_external(app);
     state.connect_settings(
         &window,
         &settings,
@@ -439,6 +442,7 @@ impl State {
         let state = Rc::new(State {
             sender: sender.into(),
             account: RefCell::new(None),
+            external_requests: RefCell::default(),
             folder: RefCell::new(String::new()),
             generation: Cell::new(0),
             selection: Cell::new(0),
@@ -620,6 +624,64 @@ impl State {
 #[cfg(test)]
 mod diagnostics {
     use super::*;
+
+    #[test]
+    #[ignore = "Requires a private graphical session; fixture accounts only"]
+    fn external_email_waits_for_accounts_and_imports_pdf_attachment() {
+        gtk::gio::resources_register_include!("brevlada.gresource").unwrap();
+        let (worker, _) = worker::Worker::recording();
+        let state = unread_test_state_with_worker("org.example.BrevladaExternalEmail", worker);
+        let window = state.toast.root().and_downcast::<gtk::Window>().unwrap();
+        let app = window
+            .application()
+            .unwrap()
+            .downcast::<adw::Application>()
+            .unwrap();
+        state.install_external(&app);
+        let account = state.account.borrow_mut().take().unwrap();
+        let directory = std::env::var_os("BREVLADA_DIAGNOSTIC_DIR").unwrap();
+        let file = std::path::PathBuf::from(directory).join("email attachment.pdf");
+        std::fs::write(&file, b"%PDF-1.4\nfixture attachment\n").unwrap();
+        let args = vec!["mailto:reader+pdf@example.com?cc=copy%40example.com&subject=Review%20PDF&body=Please%20review".to_owned(), file.to_string_lossy().into_owned()];
+        app.activate_action("compose-external", Some(&args.to_variant()));
+        assert!(state.open_composers.borrow().is_empty());
+        state.event(Event::Accounts(vec![account]));
+        assert!(state.external_requests.borrow().is_empty());
+        let compose = state.open_composers.borrow()[0].compose.clone();
+        window.present();
+        glib::MainContext::default().block_on(async {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                glib::timeout_future(Duration::from_millis(50)).await;
+                let draft = compose.snapshot().await.unwrap();
+                if !draft.attachments.is_empty() {
+                    assert_eq!(draft.to, "reader+pdf@example.com");
+                    assert_eq!(draft.cc, "copy@example.com");
+                    assert_eq!(draft.subject, "Review PDF");
+                    assert_eq!(draft.text, "Please review");
+                    let part = mailparse::parse_mail(draft.attachments[0].as_bytes()).unwrap();
+                    assert_eq!(
+                        part.get_body_raw().unwrap(),
+                        b"%PDF-1.4\nfixture attachment\n"
+                    );
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "Attachment did not load"
+                );
+            }
+        });
+        state.dashboard_button.emit_clicked();
+        assert!(state.dashboard_visible());
+        app.activate_action(
+            "compose-external",
+            Some(&vec!["mailto:second@example.com".to_owned()].to_variant()),
+        );
+        assert!(!state.dashboard_visible());
+        assert_eq!(state.open_composers.borrow().len(), 2);
+        window.close();
+    }
 
     #[test]
     #[ignore = "Requires a private graphical session; uses fixture accounts and a recording worker"]

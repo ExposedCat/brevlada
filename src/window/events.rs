@@ -497,6 +497,7 @@ impl State {
                 }
                 self.account_switcher.set_accounts(account_choices);
                 self.refresh_composer_accounts();
+                self.open_external();
             }
             Event::SidebarReady => {
                 self.sender.sync();

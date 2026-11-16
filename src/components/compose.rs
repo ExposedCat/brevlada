@@ -376,6 +376,21 @@ impl Compose {
         self.autosave.reset();
     }
 
+    pub fn external(self: &Rc<Self>, request: &crate::external::Request) {
+        self.cc.set_text(&request.cc);
+        self.subject.set_text(&request.subject);
+        self.body.buffer().set_text(&request.body);
+        if !request.files.is_empty() {
+            let compose = self.clone();
+            let files = request.files.clone();
+            gtk::glib::spawn_future_local(async move {
+                if let Err(error) = compose.attachments.add_files(&files).await {
+                    compose.send_failed(&error);
+                }
+            });
+        }
+    }
+
     pub fn set_ready(&self, ready: bool) {
         self.from.widget.set_sensitive(ready);
         self.pin.set_sensitive(ready);

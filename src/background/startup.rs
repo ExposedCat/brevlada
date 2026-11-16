@@ -21,7 +21,15 @@ pub fn install(app: &adw::Application, headless: impl Fn() + 'static) {
         {
             headless();
         } else {
-            app.activate();
+            crate::external::dispatch(
+                app,
+                &command
+                    .arguments()
+                    .iter()
+                    .skip(1)
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>(),
+            );
         }
         glib::ExitCode::SUCCESS
     });

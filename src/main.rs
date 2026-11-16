@@ -4,6 +4,7 @@ mod background;
 #[cfg(test)]
 mod bench;
 mod components;
+mod external;
 mod models;
 mod theme;
 mod window;
@@ -19,7 +20,17 @@ fn main() -> glib::ExitCode {
     gio::resources_register_include!("brevlada.gresource").expect("Bundled resources are invalid");
     let app = adw::Application::builder()
         .application_id("com.chipichapa.Brevlada")
+        .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
+    app.connect_open(|app, files, _| {
+        external::dispatch(
+            app,
+            &files
+                .iter()
+                .map(|file| file.uri().to_string())
+                .collect::<Vec<_>>(),
+        );
+    });
     let engine = Rc::new(RefCell::new(None::<Rc<application::Engine>>));
     let background = Rc::new(RefCell::new(None::<Rc<background::Background>>));
     let startup_engine = engine.clone();
