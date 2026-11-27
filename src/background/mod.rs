@@ -55,7 +55,7 @@ impl Background {
         }
         match application::settings() {
             Ok(settings) if settings.background_service || settings.start_at_login => {
-                background.change(Options {
+                background.restore(Options {
                     keep_checking: settings.background_service,
                     start_at_login: settings.start_at_login,
                 });

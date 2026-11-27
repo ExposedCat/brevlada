@@ -8,6 +8,23 @@ const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Background";
 
+pub(super) fn is_unavailable(error: &anyhow::Error) -> bool {
+    let Some(glib_error) = error.downcast_ref::<glib::Error>() else {
+        return false;
+    };
+    let remote = gio::DBusError::remote_error(glib_error);
+    matches!(
+        remote.as_deref(),
+        Some(
+            "org.freedesktop.DBus.Error.UnknownInterface"
+                | "org.freedesktop.DBus.Error.UnknownMethod"
+                | "org.freedesktop.DBus.Error.UnknownObject"
+                | "org.freedesktop.DBus.Error.ServiceUnknown"
+                | "org.freedesktop.DBus.Error.NameHasNoOwner"
+        )
+    )
+}
+
 pub(super) async fn request(options: Options) -> Result<()> {
     let bus = gio::bus_get_future(gio::BusType::Session).await?;
     let token = format!("brevlada_{}", glib::uuid_string_random().replace('-', "_"));

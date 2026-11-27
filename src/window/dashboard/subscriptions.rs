@@ -266,28 +266,9 @@ mod diagnostics {
         assert!((email_column.width() - count_column.width()).abs() <= 1);
         let action_row = find::<adw::PreferencesRow>(list.upcast_ref()).unwrap();
         assert!(f64::from(grid.width()) > f64::from(action_row.width()) * 0.9);
-        let previews = state.dashboard_button.prev_sibling().unwrap();
-        let sync_preview = previews
-            .first_child()
-            .and_downcast::<gtk::MenuButton>()
-            .unwrap();
-        let unsubscribe_preview = sync_preview
-            .next_sibling()
-            .and_downcast::<gtk::MenuButton>()
-            .unwrap();
-        let preview = if std::env::var("BREVLADA_PROCESS_PREVIEW").as_deref() == Ok("unsubscribe") {
-            &unsubscribe_preview
-        } else {
-            &sync_preview
-        };
-        if std::env::var_os("BREVLADA_PROCESS_PREVIEW").is_some() {
-            preview.popup();
-            settle();
-        }
         if std::env::var_os("BREVLADA_DIAGNOSTIC_HOLD").is_some() {
             glib::MainContext::default().block_on(glib::timeout_future(Duration::from_secs(8)));
         }
-        preview.popdown();
         list.scroll_to(999, gtk::ListScrollFlags::NONE, None);
         settle();
         assert_eq!(model.selection().size(), 5);
@@ -416,25 +397,6 @@ mod diagnostics {
         finish(2, Ok(crate::backend::unsubscribe::Outcome::Done));
         assert_eq!(opened.borrow().len(), 1);
         assert!(!state.bulk_unsubscribe_active());
-        for preview in [&sync_preview, &unsubscribe_preview] {
-            assert!(preview.popover().unwrap().has_css_class("background"));
-            preview.popup();
-            settle();
-            let detail = preview.popover().unwrap().child().unwrap();
-            let scroll = find::<gtk::ScrolledWindow>(&detail).unwrap();
-            assert!(scroll.vadjustment().upper() > scroll.vadjustment().page_size());
-            let actions = detail.last_child().unwrap();
-            let pause = actions.first_child().and_downcast::<gtk::Button>().unwrap();
-            let cancel = actions.last_child().and_downcast::<gtk::Button>().unwrap();
-            pause.emit_clicked();
-            assert_eq!(pause.label().as_deref(), Some("Resume"));
-            pause.emit_clicked();
-            assert_eq!(pause.label().as_deref(), Some("Pause"));
-            cancel.emit_clicked();
-            assert!(!preview.is_visible());
-            assert!(sent().is_empty());
-        }
-        assert!(!previews.is_visible());
         screen.back.emit_clicked();
         assert_eq!(
             state.content_stack.visible_child_name().as_deref(),

@@ -32,7 +32,6 @@ pub mod motion;
 mod pane_state;
 pub mod parcel;
 pub(crate) mod preview;
-pub mod process_button;
 pub mod receipt;
 mod reply_quote;
 pub mod scroll_position;
