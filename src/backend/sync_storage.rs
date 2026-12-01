@@ -52,30 +52,7 @@ impl Storage {
         before: Option<(i64, u32)>,
         limit: usize,
     ) -> Result<Vec<Message>> {
-        let mut statement = self.0.prepare(concat!(
-            messages::select!("coalesce(b.body_text, ''), coalesce(b.body_html, ''), '[]'"),
-            " WHERE h.account_id=?1 AND h.folder=?2 AND h.sender_key=?3
-             AND instr(lower(h.sender), ?3) > 0
-             AND (?4 IS NULL OR (h.timestamp, h.uid) < (?4, ?5))
-             ORDER BY h.timestamp DESC, h.uid DESC LIMIT ?6"
-        ))?;
-        let rows = statement.query_map(
-            params![
-                account,
-                folder,
-                sender,
-                before.map(|b| b.0),
-                before.map(|b| b.1),
-                limit as i64
-            ],
-            |row| {
-                let mut message = messages::decode(row)?;
-                message.inline_media_loaded = false;
-                message.prepare_display();
-                Ok(message)
-            },
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        self.correspondent_page(account, folder, sender, before, limit, &Default::default())
     }
 
     #[cfg(test)]
@@ -109,59 +86,47 @@ impl Storage {
         limit: usize,
         scope: &crate::models::senders::Correspondence,
     ) -> Result<Vec<Message>> {
-        let mut candidates = self.0.prepare(
-            "SELECT uid, sender, recipients FROM rust_headers
+        let (timestamp, uid) = before
+            .map(|(timestamp, uid)| (timestamp, i64::from(uid)))
+            .unwrap_or((i64::MAX, i64::MAX));
+        let mut candidates = self.0.prepare_cached(
+            "SELECT id, sender, recipients FROM rust_headers
              WHERE account_id=?1 AND folder=?2
-             AND (?3 IS NULL OR (timestamp, uid) < (?3, ?4))
+             AND (timestamp, uid) < (?3, ?4)
              AND (?5 OR sender_key=?6 OR sender_key IN (SELECT value FROM json_each(?7)))
              ORDER BY timestamp DESC, uid DESC",
         )?;
-        let rows = candidates.query_map(
-            params![
-                account,
-                folder,
-                before.map(|b| b.0),
-                before.map(|b| b.1),
-                scope.outgoing,
-                recipient,
-                serde_json::to_string(&scope.own)?
-            ],
-            |row| {
-                Ok((
-                    row.get::<_, u32>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )?;
-        let mut selected = Vec::new();
-        for row in rows {
-            if selected.len() == limit {
-                break;
-            }
-            let (uid, sender, recipients) = row?;
-            if scope.matches(
-                &Message {
-                    sender,
-                    recipients,
-                    ..Default::default()
-                },
-                recipient,
-            ) {
-                selected.push(uid);
-            }
-        }
-        let mut statement = self.0.prepare(concat!(
+        let mut rows = candidates.query(params![
+            account,
+            folder,
+            timestamp,
+            uid,
+            scope.outgoing,
+            recipient,
+            serde_json::to_string(&scope.own)?
+        ])?;
+        let mut statement = self.0.prepare_cached(concat!(
             messages::select!("coalesce(b.body_text, ''), coalesce(b.body_html, ''), '[]'"),
-            " WHERE h.account_id=?1 AND h.folder=?2 AND h.uid=?3"
+            " WHERE h.id=?1"
         ))?;
         let mut page = Vec::new();
-        for uid in selected {
-            let mut message =
-                statement.query_row(params![account, folder, uid], messages::decode)?;
+        while page.len() < limit
+            && let Some(row) = rows.next()?
+        {
+            let candidate = Message {
+                sender: row.get(1)?,
+                recipients: row.get(2)?,
+                ..Default::default()
+            };
+            if scope.matches(&candidate, recipient) {
+                let id: i64 = row.get(0)?;
+                page.push(statement.query_row([id], messages::decode)?);
+            }
+        }
+        drop(rows);
+        for message in &mut page {
             message.inline_media_loaded = false;
             message.prepare_display();
-            page.push(message);
         }
         Ok(page)
     }

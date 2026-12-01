@@ -178,7 +178,7 @@ mod tests {
         for (uid, recipients) in [
             (7, "Bob <bob@example.com>"),
             (6, "\"alice@example.com\" <bob@example.com>"),
-            (5, "Alice <ALICE@example.com>, Bob <bob@example.com>"),
+            (u32::MAX, "Alice <ALICE@example.com>, Bob <bob@example.com>"),
             (4, "alice@example.com.invalid"),
             (3, "alice@example.com"),
             (2, "carol@example.com"),
@@ -190,7 +190,7 @@ mod tests {
                     "Sent",
                     &Message {
                         uid,
-                        timestamp: uid as i64,
+                        timestamp: i64::MAX,
                         sender: "me@example.com".into(),
                         recipients: recipients.into(),
                         message_id: format!("message-{uid}"),
@@ -206,12 +206,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             page.iter().map(|message| message.uid).collect::<Vec<_>>(),
-            vec![5, 3]
+            vec![u32::MAX, 3]
         );
-        assert_eq!(page[0].body_text, "Body 5");
+        assert_eq!(page[0].body_text, format!("Body {}", u32::MAX));
         assert_eq!(page[0].sender, "me@example.com");
         let next = storage
-            .recipient_page("me", "Sent", "alice@example.com", Some((3, 3)), 2)
+            .recipient_page("me", "Sent", "alice@example.com", Some((i64::MAX, 3)), 2)
             .unwrap();
         assert_eq!(
             next.iter().map(|message| message.uid).collect::<Vec<_>>(),
