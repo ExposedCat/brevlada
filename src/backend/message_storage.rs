@@ -341,6 +341,7 @@ pub(super) fn store_fetched(
 
 /// Replaces the header fields a folder refresh reports, keeping the cached body,
 /// attachments and the cards derived from them.
+#[cfg(test)]
 pub(super) fn refresh(
     connection: &Connection,
     id: i64,

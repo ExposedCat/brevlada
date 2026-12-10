@@ -53,6 +53,13 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS rust_mailboxes (
     CREATE TABLE IF NOT EXISTS rust_folders (
     account_id TEXT NOT NULL, folder TEXT NOT NULL, uid_validity INTEGER,
     PRIMARY KEY(account_id, folder));
+    CREATE TABLE IF NOT EXISTS rust_folder_sync (
+    account_id TEXT NOT NULL, folder TEXT NOT NULL, uid_validity INTEGER NOT NULL,
+    uid_next INTEGER, exists_count INTEGER NOT NULL, highest_modseq INTEGER NOT NULL,
+    headers_complete BOOLEAN NOT NULL, PRIMARY KEY(account_id, folder));
+    CREATE TABLE IF NOT EXISTS rust_message_sizes (
+    account_id TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL,
+    size INTEGER NOT NULL, PRIMARY KEY(account_id, folder, uid));
     CREATE TABLE IF NOT EXISTS rust_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS rust_notification_folders (
     account_id TEXT NOT NULL, folder TEXT NOT NULL, uid_validity INTEGER NOT NULL,

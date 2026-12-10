@@ -3,7 +3,10 @@ use super::{
     messages::{self, Mailbox},
 };
 use crate::{
-    backend::{mail_sync::Flags, parser::normalize_message_id},
+    backend::{
+        mail_sync::{Flags, SyncCheckpoint},
+        parser::normalize_message_id,
+    },
     models::Message,
 };
 use anyhow::{Result, ensure};
@@ -273,6 +276,159 @@ impl Storage {
         Self::folder_validity(&self.0, account, folder)
     }
 
+    pub fn folder_sync(&self, account: &str, folder: &str) -> Result<Option<SyncCheckpoint>> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT s.uid_validity, s.uid_next, s.exists_count, s.highest_modseq
+                 FROM rust_folder_sync s
+                 JOIN rust_folders f ON f.account_id=s.account_id AND f.folder=s.folder
+                 WHERE s.account_id=?1 AND s.folder=?2
+                 AND s.headers_complete=1 AND f.uid_validity=s.uid_validity
+                 AND NOT EXISTS (
+                     SELECT 1 FROM rust_removed_messages r
+                     WHERE r.account_id=s.account_id AND r.folder=s.folder
+                     AND r.uid_validity=s.uid_validity
+                 )",
+            )?
+            .query_row(params![account, folder], |row| {
+                let modseq: i64 = row.get(3)?;
+                Ok(SyncCheckpoint {
+                    validity: row.get(0)?,
+                    uid_next: row.get(1)?,
+                    exists: row.get(2)?,
+                    highest_modseq: modseq as u64,
+                })
+            })
+            .optional()?)
+    }
+
+    pub fn store_folder_sync(
+        &mut self,
+        account: &str,
+        folder: &str,
+        checkpoint: SyncCheckpoint,
+        headers_complete: bool,
+    ) -> Result<()> {
+        self.write(|transaction| {
+            transaction.execute(
+                "INSERT OR REPLACE INTO rust_folder_sync VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                params![
+                    account,
+                    folder,
+                    checkpoint.validity,
+                    checkpoint.uid_next,
+                    checkpoint.exists,
+                    checkpoint.highest_modseq as i64,
+                    headers_complete
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn mark_folder_sync_complete(
+        &mut self,
+        account: &str,
+        folder: &str,
+        validity: u32,
+    ) -> Result<()> {
+        self.write(|transaction| {
+            transaction.execute(
+                "UPDATE rust_folder_sync SET headers_complete=1
+                 WHERE account_id=?1 AND folder=?2 AND uid_validity=?3",
+                params![account, folder, validity],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn live_uids(&self, account: &str, folder: &str) -> Result<Vec<u32>> {
+        let Some(mailbox) = self.mailbox(account, folder)? else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self
+            .0
+            .prepare_cached("SELECT uid FROM rust_headers WHERE id BETWEEN ?1 AND ?2")?;
+        Ok(statement
+            .query_map(params![mailbox.first(), mailbox.last()], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn inventory_incremental(
+        &mut self,
+        account: &str,
+        folder: &str,
+        validity: u32,
+        changed: &[Flags],
+        unread: bool,
+        snapshot_revision: i64,
+    ) -> Result<Vec<u32>> {
+        let missing = self.write(|transaction| {
+            let revision = Self::next_read_revision(transaction)?;
+            let mailbox = Mailbox::ensure(transaction, account, folder)?;
+            ensure!(
+                Self::folder_validity(transaction, account, folder)? == Some(validity),
+                "Mailbox changed during incremental sync"
+            );
+            let reads = Self::reads_since(
+                transaction,
+                mailbox,
+                account,
+                folder,
+                validity,
+                snapshot_revision,
+            )?;
+            let starred = Self::flags_since(
+                transaction,
+                mailbox,
+                account,
+                folder,
+                validity,
+                snapshot_revision,
+            )?;
+            let read = |item: &Flags| reads.get(&item.uid).copied().unwrap_or(item.read);
+            let removed = Self::removed_in(transaction, account, folder, validity)?;
+            Self::observe_notifications_delta(
+                transaction,
+                mailbox,
+                account,
+                folder,
+                validity,
+                &changed
+                    .iter()
+                    .filter(|item| !removed.contains(&item.uid))
+                    .map(|item| (item.uid, !read(item) && !item.draft))
+                    .collect::<Vec<_>>(),
+            )?;
+            let mut update = transaction.prepare_cached(
+                "UPDATE rust_headers SET is_read=?2, is_flagged=?3, is_draft=?4, read_revision=?5,
+                 flag_revision=?5 WHERE id=?1",
+            )?;
+            let mut missing = Vec::new();
+            for item in changed.iter().filter(|item| !removed.contains(&item.uid)) {
+                let updated = update.execute(params![
+                    mailbox.id(item.uid),
+                    read(item),
+                    starred.get(&item.uid).copied().unwrap_or(item.flagged),
+                    item.draft,
+                    revision
+                ])?;
+                if updated == 0 {
+                    missing.push(item.uid);
+                }
+            }
+            transaction.execute(
+                "INSERT OR REPLACE INTO rust_unread VALUES (?1,?2,?3)",
+                params![account, folder, unread],
+            )?;
+            Ok(missing)
+        })?;
+        let mut missing = missing;
+        missing.sort_unstable_by(|a, b| b.cmp(a));
+        Ok(missing)
+    }
+
     pub(super) fn folder_validity(
         connection: &Connection,
         account: &str,
@@ -344,6 +500,14 @@ impl Storage {
                     "DELETE FROM rust_headers WHERE id BETWEEN ?1 AND ?2",
                     params![mailbox.first(), mailbox.last()],
                 )?;
+                transaction.execute(
+                    "DELETE FROM rust_folder_sync WHERE account_id=?1 AND folder=?2",
+                    params![account, folder],
+                )?;
+                transaction.execute(
+                    "DELETE FROM rust_message_sizes WHERE account_id=?1 AND folder=?2",
+                    params![account, folder],
+                )?;
             }
             let existing = Self::uids(transaction, mailbox)?;
             let removed = Self::removed_in(transaction, account, folder, validity)?;
@@ -389,12 +553,33 @@ impl Storage {
         Ok(missing)
     }
 
+    pub fn message_size(&self, account: &str, folder: &str, uid: u32) -> Result<Option<u32>> {
+        Ok(self
+            .0
+            .prepare_cached(
+                "SELECT size FROM rust_message_sizes WHERE account_id=?1 AND folder=?2 AND uid=?3",
+            )?
+            .query_row(params![account, folder, uid], |row| row.get(0))
+            .optional()?)
+    }
+
     pub fn store_headers(
         &mut self,
         account: &str,
         folder: &str,
         validity: u32,
         messages: &[Message],
+    ) -> Result<()> {
+        self.store_headers_with_sizes(account, folder, validity, messages, &[])
+    }
+
+    pub fn store_headers_with_sizes(
+        &mut self,
+        account: &str,
+        folder: &str,
+        validity: u32,
+        messages: &[Message],
+        sizes: &[(u32, u32)],
     ) -> Result<()> {
         self.write(|transaction| {
             let revision = Self::next_read_revision(transaction)?;
@@ -417,8 +602,136 @@ impl Storage {
                     &message,
                 )?;
             }
+            if !sizes.is_empty() {
+                let mut insert_size = transaction.prepare_cached(
+                    "INSERT OR REPLACE INTO rust_message_sizes VALUES (?1,?2,?3,?4)",
+                )?;
+                for &(uid, size) in sizes {
+                    if !removed.contains(&uid) {
+                        insert_size.execute(params![account, folder, uid, size])?;
+                    }
+                }
+            }
             Ok(())
         })
+    }
+
+    fn store_body_in_tx(
+        transaction: &rusqlite::Transaction<'_>,
+        mailbox: Mailbox,
+        account: &str,
+        validity: Option<u32>,
+        fetched: &Message,
+    ) -> Result<Option<Message>> {
+        let id = mailbox.id(fetched.uid);
+        let Some(mut message) = (if fetched.inline_media_loaded {
+            transaction
+                .prepare_cached(concat!(
+                    "SELECT ",
+                    messages::columns!(),
+                    ", '', '', '[]' FROM rust_headers WHERE id=?1"
+                ))?
+                .query_row([id], messages::decode)
+                .optional()?
+        } else {
+            transaction
+                .prepare_cached(concat!(
+                    messages::select!("'', '', coalesce(b.inline_media, '[]')"),
+                    " WHERE h.id=?1"
+                ))?
+                .query_row([id], messages::decode)
+                .optional()?
+        }) else {
+            return Ok(None);
+        };
+        if !normalize_message_id(&message.message_id).is_empty()
+            && !(message.is_draft && fetched.message_id.is_empty())
+            && normalize_message_id(&message.message_id)
+                != normalize_message_id(&fetched.message_id)
+        {
+            return Ok(None);
+        }
+        let had_body = message.body_loaded;
+        let mut reindex_conversation = false;
+        if message.is_draft && message.message_id.is_empty() && !fetched.message_id.is_empty() {
+            message.message_id = fetched.message_id.clone();
+            reindex_conversation = true;
+        }
+        if message.in_reply_to != fetched.in_reply_to || message.references != fetched.references {
+            reindex_conversation = true;
+        }
+        message.uid_validity = validity;
+        message.reply_to = fetched.reply_to.clone();
+        message.cc = fetched.cc.clone();
+        message.in_reply_to = fetched.in_reply_to.clone();
+        message.references = fetched.references.clone();
+        message.body_text = fetched.body_text.clone();
+        message.body_html = fetched.body_html.clone();
+        message.attachments = fetched.attachments.clone();
+        message.attachment_details = fetched.attachment_details.clone();
+        if fetched.inline_media_loaded {
+            message.inline_media = fetched.inline_media.clone();
+            message.inline_media_loaded = true;
+        }
+        message.unsubscribe = fetched.unsubscribe.clone().or(message.unsubscribe);
+        message.parcels = fetched.parcels.clone();
+        message.calendar_events = fetched.calendar_events.clone();
+        message.tickets = fetched.tickets.clone();
+        message.body_loaded = fetched.body_loaded;
+        messages::store_fetched(
+            transaction,
+            id,
+            account,
+            &message,
+            reindex_conversation,
+            had_body,
+        )?;
+        Ok(Some(message))
+    }
+
+    pub fn store_bodies(
+        &mut self,
+        account: &str,
+        folder: &str,
+        validity: Option<u32>,
+        fetched: &[Message],
+    ) -> Result<Vec<Message>> {
+        if fetched.is_empty() {
+            return Ok(Vec::new());
+        }
+        let cached_mailbox = self
+            .2
+            .borrow()
+            .get(&(account.to_owned(), folder.to_owned()))
+            .copied();
+        let (stored, discovered) = self.write(|transaction| {
+            if Self::folder_validity(transaction, account, folder)? != validity {
+                return Ok((Vec::new(), None));
+            }
+            let Some(mailbox) = (match cached_mailbox {
+                Some(mailbox) => Some(mailbox),
+                None => Mailbox::find(transaction, account, folder)?,
+            }) else {
+                return Ok((Vec::new(), None));
+            };
+            let mut results = Vec::with_capacity(fetched.len());
+            for item in fetched {
+                if let Some(message) =
+                    Self::store_body_in_tx(transaction, mailbox, account, validity, item)?
+                {
+                    results.push(message);
+                }
+            }
+            Ok((results, Some(mailbox)))
+        })?;
+        if cached_mailbox.is_none()
+            && let Some(mailbox) = discovered
+        {
+            self.2
+                .borrow_mut()
+                .insert((account.to_owned(), folder.to_owned()), mailbox);
+        }
+        Ok(stored)
     }
 
     pub fn store_body(
@@ -428,96 +741,10 @@ impl Storage {
         validity: Option<u32>,
         fetched: &Message,
     ) -> Result<Option<Message>> {
-        let cached_mailbox = self
-            .2
-            .borrow()
-            .get(&(account.to_owned(), folder.to_owned()))
-            .copied();
-        let (result, discovered) = self.write(|transaction| {
-            if Self::folder_validity(transaction, account, folder)? != validity {
-                return Ok((None, None));
-            }
-            let Some(mailbox) = (match cached_mailbox {
-                Some(mailbox) => Some(mailbox),
-                None => Mailbox::find(transaction, account, folder)?,
-            }) else {
-                return Ok((None, None));
-            };
-            let id = mailbox.id(fetched.uid);
-            let Some(mut message) = (if fetched.inline_media_loaded {
-                transaction
-                    .prepare_cached(concat!(
-                        "SELECT ",
-                        messages::columns!(),
-                        ", '', '', '[]' FROM rust_headers WHERE id=?1"
-                    ))?
-                    .query_row([id], messages::decode)
-                    .optional()?
-            } else {
-                transaction
-                    .prepare_cached(concat!(
-                        messages::select!("'', '', coalesce(b.inline_media, '[]')"),
-                        " WHERE h.id=?1"
-                    ))?
-                    .query_row([id], messages::decode)
-                    .optional()?
-            }) else {
-                return Ok((None, Some(mailbox)));
-            };
-            if !normalize_message_id(&message.message_id).is_empty()
-                && !(message.is_draft && fetched.message_id.is_empty())
-                && normalize_message_id(&message.message_id)
-                    != normalize_message_id(&fetched.message_id)
-            {
-                return Ok((None, Some(mailbox)));
-            }
-            let had_body = message.body_loaded;
-            let mut reindex_conversation = false;
-            if message.is_draft && message.message_id.is_empty() && !fetched.message_id.is_empty() {
-                message.message_id = fetched.message_id.clone();
-                reindex_conversation = true;
-            }
-            if message.in_reply_to != fetched.in_reply_to
-                || message.references != fetched.references
-            {
-                reindex_conversation = true;
-            }
-            message.uid_validity = validity;
-            message.reply_to = fetched.reply_to.clone();
-            message.cc = fetched.cc.clone();
-            message.in_reply_to = fetched.in_reply_to.clone();
-            message.references = fetched.references.clone();
-            message.body_text = fetched.body_text.clone();
-            message.body_html = fetched.body_html.clone();
-            message.attachments = fetched.attachments.clone();
-            message.attachment_details = fetched.attachment_details.clone();
-            if fetched.inline_media_loaded {
-                message.inline_media = fetched.inline_media.clone();
-                message.inline_media_loaded = true;
-            }
-            message.unsubscribe = fetched.unsubscribe.clone().or(message.unsubscribe);
-            message.parcels = fetched.parcels.clone();
-            message.calendar_events = fetched.calendar_events.clone();
-            message.tickets = fetched.tickets.clone();
-            message.body_loaded = fetched.body_loaded;
-            messages::store_fetched(
-                transaction,
-                id,
-                account,
-                &message,
-                reindex_conversation,
-                had_body,
-            )?;
-            Ok((Some(message), Some(mailbox)))
-        })?;
-        if cached_mailbox.is_none()
-            && let Some(mailbox) = discovered
-        {
-            self.2
-                .borrow_mut()
-                .insert((account.to_owned(), folder.to_owned()), mailbox);
-        }
-        Ok(result)
+        Ok(self
+            .store_bodies(account, folder, validity, std::slice::from_ref(fetched))?
+            .into_iter()
+            .next())
     }
 
     pub fn store_unsubscribe(
@@ -714,5 +941,113 @@ mod tests {
                 .is_none()
         );
         assert!(storage.messages("a", "INBOX").unwrap().is_empty());
+    }
+
+    #[test]
+    fn folder_sync_checkpoint_and_incremental_inventory_track_changes_and_sizes() {
+        let mut storage = Storage::open(std::path::Path::new(":memory:")).unwrap();
+        let initial = [
+            Flags {
+                uid: 1,
+                read: false,
+                flagged: false,
+                draft: false,
+            },
+            Flags {
+                uid: 2,
+                read: true,
+                flagged: false,
+                draft: false,
+            },
+        ];
+        assert_eq!(
+            storage.inventory("a", "INBOX", 7, &initial).unwrap(),
+            vec![2, 1]
+        );
+        let cp = SyncCheckpoint {
+            validity: 7,
+            uid_next: Some(3),
+            exists: 2,
+            highest_modseq: 100,
+        };
+        storage.store_folder_sync("a", "INBOX", cp, false).unwrap();
+        // Not eligible for CONDSTORE skip until headers finish downloading.
+        assert_eq!(storage.folder_sync("a", "INBOX").unwrap(), None);
+        let headers = [
+            Message {
+                uid: 1,
+                message_id: "m1".into(),
+                ..Default::default()
+            },
+            Message {
+                uid: 2,
+                message_id: "m2".into(),
+                ..Default::default()
+            },
+        ];
+        storage
+            .store_headers_with_sizes("a", "INBOX", 7, &headers, &[(1, 1200), (2, 250_000)])
+            .unwrap();
+        storage.mark_folder_sync_complete("a", "INBOX", 7).unwrap();
+        assert_eq!(storage.folder_sync("a", "INBOX").unwrap(), Some(cp));
+        assert_eq!(storage.message_size("a", "INBOX", 1).unwrap(), Some(1200));
+        assert_eq!(
+            storage.message_size("a", "INBOX", 2).unwrap(),
+            Some(250_000)
+        );
+        let rev = storage.read_revision().unwrap();
+        let delta = [
+            Flags {
+                uid: 1,
+                read: true,
+                flagged: true,
+                draft: false,
+            },
+            Flags {
+                uid: 3,
+                read: false,
+                flagged: false,
+                draft: false,
+            },
+        ];
+        let missing = storage
+            .inventory_incremental("a", "INBOX", 7, &delta, true, rev)
+            .unwrap();
+        assert_eq!(missing, vec![3]);
+        let m1 = storage.message("a", "INBOX", 1).unwrap().unwrap();
+        assert!(m1.is_read && m1.is_flagged);
+        // Batched body storage persists multiple messages in one transaction.
+        let stored = storage
+            .store_bodies(
+                "a",
+                "INBOX",
+                Some(7),
+                &[
+                    Message {
+                        uid: 1,
+                        message_id: "m1".into(),
+                        body_loaded: true,
+                        body_text: "Body 1".into(),
+                        ..Default::default()
+                    },
+                    Message {
+                        uid: 2,
+                        message_id: "m2".into(),
+                        body_loaded: true,
+                        body_text: "Body 2".into(),
+                        ..Default::default()
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(stored.len(), 2);
+        assert_eq!(
+            storage.message("a", "INBOX", 1).unwrap().unwrap().body_text,
+            "Body 1"
+        );
+        assert_eq!(
+            storage.message("a", "INBOX", 2).unwrap().unwrap().body_text,
+            "Body 2"
+        );
     }
 }

@@ -15,6 +15,7 @@ mod draft_save;
 mod drafts;
 mod http;
 pub mod mail;
+mod mail_body;
 mod mail_conversation;
 mod mail_headers;
 mod mail_sync;

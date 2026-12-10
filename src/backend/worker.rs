@@ -1029,23 +1029,98 @@ fn execute(
             generation,
         } => {
             let revision = storage.read_revision()?;
-            let (validity, messages, uids) =
-                connections.execute(&account, |mail| mail.headers(&folder))?;
-            storage.reconcile_since(
-                &account.email,
-                &folder,
-                validity,
-                messages,
-                &uids,
-                revision,
-            )?;
+            let previous = storage.folder_sync(&account.email, &folder)?;
+            let outcome =
+                connections.execute(&account, |mail| mail.inventory_delta(&folder, previous))?;
+            let unread = match outcome {
+                super::mail_sync::InventorySync::Unchanged { unread, .. } => unread,
+                super::mail_sync::InventorySync::Incremental {
+                    validity,
+                    changed,
+                    unread,
+                    checkpoint,
+                } => {
+                    let missing = storage.inventory_incremental(
+                        &account.email,
+                        &folder,
+                        validity,
+                        &changed,
+                        unread,
+                        revision,
+                    )?;
+                    let fetch_uids: Vec<u32> = missing
+                        .iter()
+                        .take(crate::theme::MESSAGE_LIMIT)
+                        .copied()
+                        .collect();
+                    if !fetch_uids.is_empty() {
+                        let batch = connections.execute(&account, |mail| {
+                            mail.header_batch_with_sizes(&folder, validity, &fetch_uids)
+                        })?;
+                        storage.store_headers_with_sizes(
+                            &account.email,
+                            &folder,
+                            validity,
+                            &batch.messages,
+                            &batch.sizes,
+                        )?;
+                    }
+                    if let Some(checkpoint) = checkpoint {
+                        storage.store_folder_sync(
+                            &account.email,
+                            &folder,
+                            checkpoint,
+                            missing.len() <= crate::theme::MESSAGE_LIMIT,
+                        )?;
+                    }
+                    unread
+                }
+                super::mail_sync::InventorySync::Full {
+                    validity,
+                    flags,
+                    checkpoint,
+                } => {
+                    let missing = storage.inventory_since(
+                        &account.email,
+                        &folder,
+                        validity,
+                        &flags,
+                        revision,
+                    )?;
+                    let fetch_uids: Vec<u32> = missing
+                        .iter()
+                        .take(crate::theme::MESSAGE_LIMIT)
+                        .copied()
+                        .collect();
+                    if !fetch_uids.is_empty() {
+                        let batch = connections.execute(&account, |mail| {
+                            mail.header_batch_with_sizes(&folder, validity, &fetch_uids)
+                        })?;
+                        storage.store_headers_with_sizes(
+                            &account.email,
+                            &folder,
+                            validity,
+                            &batch.messages,
+                            &batch.sizes,
+                        )?;
+                    }
+                    if let Some(checkpoint) = checkpoint {
+                        storage.store_folder_sync(
+                            &account.email,
+                            &folder,
+                            checkpoint,
+                            missing.len() <= crate::theme::MESSAGE_LIMIT,
+                        )?;
+                    }
+                    flags.iter().any(|item| !item.read)
+                }
+            };
+            storage.store_unread(&account.email, &folder, unread)?;
             events.send_blocking(Event::Messages(
                 generation,
                 storage.sender_headers(&account.email, &folder)?,
                 false,
             ))?;
-            let unread = connections.execute(&account, |mail| mail.has_unread(&folder))?;
-            storage.store_unread(&account.email, &folder, unread)?;
             events.send_blocking(Event::Unread(account.email, vec![(folder, unread)]))?;
         }
         Command::Unsubscribe { .. } => unreachable!("unsubscribe uses its own worker"),

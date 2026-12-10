@@ -1,7 +1,8 @@
-use super::{mail::Mail, parser};
+use super::{mail::Mail, mail_body, mime, parser};
 use crate::models::{Account, Message, attachment};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use imap_proto::types::{MessageSection, SectionPath};
 
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 
@@ -92,6 +93,9 @@ pub fn download(
     } else {
         message.uid
     };
+    if let Some(bytes) = download_part(&mut mail.session, uid, message, index)? {
+        return Ok(bytes);
+    }
     let fetched = mail
         .session
         .uid_fetch(uid.to_string(), "(UID BODY.PEEK[])")?;
@@ -101,6 +105,66 @@ pub fn download(
         .and_then(|item| item.body())
         .context("Message is no longer on the server")?;
     decode(message, raw, index)
+}
+
+fn download_part<T: std::io::Read + std::io::Write>(
+    session: &mut imap::Session<T>,
+    uid: u32,
+    message: &Message,
+    index: usize,
+) -> Result<Option<Vec<u8>>> {
+    let probe = session.uid_fetch(
+        uid.to_string(),
+        "(UID BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS (Message-ID)])",
+    )?;
+    let Some(item) = probe.iter().find(|item| item.uid == Some(uid)) else {
+        return Ok(None);
+    };
+    let (Some(bs), Some(hdr)) = (item.bodystructure(), item.header()) else {
+        return Ok(None);
+    };
+    let header = parser::parse(message.uid, hdr, true, false)?;
+    ensure!(
+        header.message_id == message.message_id,
+        "Message changed; reload it before saving attachments"
+    );
+    let Some(part) = mail_body::find_attachment_part(bs, index) else {
+        return Ok(None);
+    };
+    let section_str = mail_body::format_section(&part.section);
+    let query = match &part.name {
+        mail_body::NameSource::Literal(name) => {
+            if Some(name) != message.attachments.get(index) {
+                return Ok(None);
+            }
+            format!("(UID BODY.PEEK[{section_str}])")
+        }
+        mail_body::NameSource::MimeHeader(_) => {
+            format!("(UID BODY.PEEK[{section_str}.MIME] BODY.PEEK[{section_str}])")
+        }
+    };
+    let fetched = session.uid_fetch(uid.to_string(), query)?;
+    let Some(body_item) = fetched.iter().find(|item| item.uid == Some(uid)) else {
+        return Ok(None);
+    };
+    if let mail_body::NameSource::MimeHeader(section) = &part.name {
+        let Some(mime_bytes) = body_item.section(&SectionPath::Part(
+            section.clone(),
+            Some(MessageSection::Mime),
+        )) else {
+            return Ok(None);
+        };
+        if mail_body::resolve_name_from_mime(mime_bytes)?.as_ref() != message.attachments.get(index)
+        {
+            return Ok(None);
+        }
+    }
+    let Some(raw) = body_item.section(&SectionPath::Part(part.section, None)) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        mime::decode_transfer(part.encoding.as_label(), raw)?.into_owned(),
+    ))
 }
 
 fn decode(message: &Message, raw: &[u8], index: usize) -> Result<Vec<u8>> {
@@ -167,5 +231,70 @@ mod tests {
         assert!(decode(&message, raw.as_bytes(), 0).is_err());
         message.message_id = "other@example.com".into();
         assert!(decode(&message, raw.as_bytes(), 1).is_err());
+    }
+
+    #[test]
+    fn downloads_single_attachment_section_via_bodystructure_skipping_siblings() {
+        use std::{
+            io::{self, Cursor, Read, Write},
+            sync::{Arc, Mutex},
+        };
+
+        #[derive(Debug)]
+        struct RecordingStream {
+            read: Cursor<Vec<u8>>,
+            written: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Read for RecordingStream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.read.read(buf)
+            }
+        }
+        impl Write for RecordingStream {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.written.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let hdr = "Message-ID: <multi@example.com>\r\n\r\n";
+        let payload = "SGVsbG8=";
+        let responses = format!(
+            "a1 OK login\r\n\
+             * 1 FETCH (UID 42 BODYSTRUCTURE (\
+              (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" 5 1)\
+              (\"APPLICATION\" \"PDF\" NIL NIL NIL \"BASE64\" 10000000 NIL (\"ATTACHMENT\" (\"FILENAME\" \"huge.pdf\")))\
+              (\"TEXT\" \"PLAIN\" NIL NIL NIL \"BASE64\" 8 NIL (\"ATTACHMENT\" (\"FILENAME\" \"note.txt\"))) \
+              \"MIXED\") BODY[HEADER.FIELDS (Message-ID)] {{{hdr_len}}}\r\n{hdr})\r\n\
+             a2 OK probe\r\n\
+             * 1 FETCH (UID 42 BODY[3] {{{p_len}}}\r\n{payload})\r\n\
+             a3 OK part\r\n",
+            hdr_len = hdr.len(),
+            p_len = payload.len(),
+        );
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let mut session = imap::Client::new(RecordingStream {
+            read: Cursor::new(responses.into_bytes()),
+            written: written.clone(),
+        })
+        .login("u", "p")
+        .unwrap();
+        let message = Message {
+            uid: 42,
+            message_id: "multi@example.com".into(),
+            attachments: vec!["huge.pdf".into(), "note.txt".into()],
+            ..Default::default()
+        };
+        let bytes = download_part(&mut session, 42, &message, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes, b"Hello");
+        let wire = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(wire.contains("BODY.PEEK[3]"));
+        assert!(!wire.contains("BODY.PEEK[2]"));
+        assert!(!wire.contains("BODY.PEEK[]"));
     }
 }

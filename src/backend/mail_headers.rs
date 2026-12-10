@@ -4,6 +4,13 @@ use anyhow::{Context, Result};
 use imap::{Session, types::Flag};
 use std::io::{Read, Write};
 
+pub(super) const HEADER_FIELDS_QUERY: &str = "BODY.PEEK[HEADER.FIELDS (From To Cc Reply-To Subject Date Message-ID In-Reply-To References List-Unsubscribe List-Unsubscribe-Post)]";
+
+pub(super) struct HeaderBatch {
+    pub messages: Vec<Message>,
+    pub sizes: Vec<(u32, u32)>,
+}
+
 pub(super) fn fetch<T: Read + Write>(
     session: &mut Session<T>,
     folder: &str,
@@ -11,16 +18,31 @@ pub(super) fn fetch<T: Read + Write>(
     validity: u32,
     uids: &[u32],
 ) -> Result<Vec<Message>> {
+    Ok(fetch_with_sizes(session, folder, drafts, validity, uids)?.messages)
+}
+
+pub(super) fn fetch_with_sizes<T: Read + Write>(
+    session: &mut Session<T>,
+    folder: &str,
+    drafts: Option<&str>,
+    validity: u32,
+    uids: &[u32],
+) -> Result<HeaderBatch> {
     if uids.is_empty() {
-        return Ok(Vec::new());
+        return Ok(HeaderBatch {
+            messages: Vec::new(),
+            sizes: Vec::new(),
+        });
     }
     let sequence = uids
         .iter()
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let fetched = session.uid_fetch(sequence, "(UID FLAGS BODY.PEEK[HEADER])")?;
+    let query = format!("(UID FLAGS RFC822.SIZE {HEADER_FIELDS_QUERY})");
+    let fetched = session.uid_fetch(sequence, query)?;
     let mut messages = Vec::new();
+    let mut sizes = Vec::new();
     for item in fetched.iter() {
         let Some(bytes) = item.header() else {
             continue;
@@ -29,12 +51,15 @@ pub(super) fn fetch<T: Read + Write>(
         if !uids.contains(&uid) {
             continue;
         }
+        if let Some(size) = item.size {
+            sizes.push((uid, size));
+        }
         let mut message = parser::parse(uid, bytes, item.flags().contains(&Flag::Seen), false)?;
         message.uid_validity = Some(validity);
         mail_sync::apply_flags(&mut message, folder, item.flags(), drafts);
         messages.push(message);
     }
-    Ok(messages)
+    Ok(HeaderBatch { messages, sizes })
 }
 
 #[cfg(test)]

@@ -1,5 +1,6 @@
 use super::{
     connections::Connections,
+    mail_sync::InventorySync,
     storage::Storage,
     sync_progress::Inventory,
     sync_queue::{Job, SyncQueue, Task, WORKERS},
@@ -9,8 +10,9 @@ use crate::theme;
 use anyhow::Result;
 use std::{path::PathBuf, sync::Arc};
 
-const HEADER_BATCH: usize = 50;
+const HEADER_BATCH: usize = 100;
 const BODY_BATCH: usize = 128;
+const BODY_FETCH_BATCH: usize = 10;
 
 pub fn start(path: PathBuf, queue: SyncQueue, events: async_channel::Sender<Event>) {
     for _ in 0..WORKERS {
@@ -24,20 +26,84 @@ pub fn start(path: PathBuf, queue: SyncQueue, events: async_channel::Sender<Even
                     return;
                 }
             };
-            while let Some(job) = queue.pop() {
-                let result = execute(&mut storage, &queue, &events, &mut connections, &job);
+            while let Some(batch) = queue.pop_batch(BODY_FETCH_BATCH) {
+                let result = if matches!(batch[0].task, Task::Body { .. }) {
+                    execute_body_batch(&mut storage, &queue, &events, &mut connections, &batch)
+                } else {
+                    execute(&mut storage, &queue, &events, &mut connections, &batch[0])
+                };
                 if let Err(error) = &result
-                    && queue.checkpoint(&job).is_ok()
+                    && queue.checkpoint_batch(&batch).is_ok()
                 {
                     eprintln!(
                         "Background mail sync failed for {} / {}: {error}",
-                        job.account.email, job.folder
+                        batch[0].account.email, batch[0].folder
                     );
                 }
-                queue.finish(&job, result.is_ok());
+                queue.finish_batch(&batch, result.is_ok());
             }
         });
     }
+}
+
+fn execute_body_batch(
+    storage: &mut Storage,
+    queue: &SyncQueue,
+    events: &async_channel::Sender<Event>,
+    connections: &mut Connections,
+    jobs: &[Job],
+) -> Result<()> {
+    queue.checkpoint_batch(jobs)?;
+    let (account, folder) = (&jobs[0].account, &jobs[0].folder);
+    let Task::Body { validity, .. } = jobs[0].task else {
+        return Ok(());
+    };
+    if queue.headers_only(&account.email, folder)
+        || storage.validity(&account.email, folder)? != Some(validity)
+    {
+        return Ok(());
+    }
+    let mut to_store = Vec::new();
+    let mut to_fetch = Vec::new();
+    for job in jobs {
+        let Task::Body { uid, .. } = job.task else {
+            continue;
+        };
+        let Some(message) = storage.message(&account.email, folder, uid)? else {
+            continue;
+        };
+        if message.body_loaded {
+            queue.body_cached(&account.email, folder, validity, uid);
+            continue;
+        }
+        match storage.cached_body_copy(&account.email, &message, false)? {
+            Some(cached) => to_store.push(cached),
+            None => to_fetch.push(uid),
+        }
+    }
+    if !to_fetch.is_empty() {
+        let fetched = connections.execute_body(account, &queue.cancellation, 0, |mail| {
+            mail.cached_bodies(folder, validity, &to_fetch)
+        })?;
+        queue.checkpoint_batch(jobs)?;
+        to_store.extend(fetched);
+    }
+    if !to_store.is_empty() {
+        let stored = storage.store_bodies(&account.email, folder, Some(validity), &to_store)?;
+        let visible = queue.visible(&account.email, folder);
+        for mut message in stored {
+            queue.body_cached(&account.email, folder, validity, message.uid);
+            if visible || !message.calendar_events.is_empty() || !message.tickets.is_empty() {
+                message.prepare_display();
+                events.send_blocking(Event::CacheBody(
+                    account.email.clone(),
+                    folder.clone(),
+                    message,
+                ))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn execute(
@@ -75,13 +141,68 @@ fn execute(
         }
         Task::Scan => {
             let revision = storage.read_revision()?;
-            let (validity, flags) =
-                connections.execute_body(account, &queue.cancellation, 0, |mail| {
-                    mail.inventory(folder)
-                })?;
+            let previous = storage.folder_sync(&account.email, folder)?;
+            let outcome = connections.execute_body(account, &queue.cancellation, 0, |mail| {
+                mail.inventory_delta(folder, previous)
+            })?;
             queue.checkpoint(job)?;
-            let missing =
-                storage.inventory_since(&account.email, folder, validity, &flags, revision)?;
+            let (validity, missing, live, unread, changed_list) = match outcome {
+                InventorySync::Unchanged { validity, unread } => {
+                    storage.store_unread(&account.email, folder, unread)?;
+                    let live = storage.live_uids(&account.email, folder)?;
+                    (validity, Vec::new(), live, unread, false)
+                }
+                InventorySync::Incremental {
+                    validity,
+                    changed,
+                    unread,
+                    checkpoint,
+                } => {
+                    let missing = storage.inventory_incremental(
+                        &account.email,
+                        folder,
+                        validity,
+                        &changed,
+                        unread,
+                        revision,
+                    )?;
+                    if let Some(checkpoint) = checkpoint {
+                        storage.store_folder_sync(
+                            &account.email,
+                            folder,
+                            checkpoint,
+                            missing.is_empty(),
+                        )?;
+                    }
+                    let mut live = storage.live_uids(&account.email, folder)?;
+                    live.extend(missing.iter().copied());
+                    (validity, missing, live, unread, !changed.is_empty())
+                }
+                InventorySync::Full {
+                    validity,
+                    flags,
+                    checkpoint,
+                } => {
+                    let missing = storage.inventory_since(
+                        &account.email,
+                        folder,
+                        validity,
+                        &flags,
+                        revision,
+                    )?;
+                    if let Some(checkpoint) = checkpoint {
+                        storage.store_folder_sync(
+                            &account.email,
+                            folder,
+                            checkpoint,
+                            missing.is_empty(),
+                        )?;
+                    }
+                    let live = flags.iter().map(|flag| flag.uid).collect();
+                    let unread = flags.iter().any(|item| !item.read);
+                    (validity, missing, live, unread, true)
+                }
+            };
             let mut needed = storage.uncached_uids(&account.email, folder)?;
             needed.extend(missing.iter().copied());
             queue.inventory(
@@ -89,18 +210,20 @@ fn execute(
                 folder,
                 Inventory {
                     validity,
-                    live: flags.iter().map(|flag| flag.uid).collect(),
+                    live,
                     needed,
                     headers_cached: missing.is_empty(),
                 },
             );
             events.send_blocking(Event::Unread(
                 account.email.clone(),
-                vec![(folder.clone(), flags.iter().any(|item| !item.read))],
+                vec![(folder.clone(), unread)],
             ))?;
-            publish_list(storage, queue, events, job)?;
-            if queue.is_outgoing(&account.email, folder) {
-                events.send_blocking(Event::SentCacheChanged(account.email.clone()))?;
+            if changed_list {
+                publish_list(storage, queue, events, job)?;
+                if queue.is_outgoing(&account.email, folder) {
+                    events.send_blocking(Event::SentCacheChanged(account.email.clone()))?;
+                }
             }
             if missing.is_empty() {
                 publish_notifications(storage, events, job, validity)?;
@@ -124,13 +247,20 @@ fn execute(
             offset,
         } => {
             let end = (*offset + HEADER_BATCH).min(uids.len());
-            let messages = connections.execute_body(account, &queue.cancellation, 0, |mail| {
-                mail.header_batch(folder, *validity, &uids[*offset..end])
+            let batch = connections.execute_body(account, &queue.cancellation, 0, |mail| {
+                mail.header_batch_with_sizes(folder, *validity, &uids[*offset..end])
             })?;
             queue.checkpoint(job)?;
-            storage.store_headers(&account.email, folder, *validity, &messages)?;
+            storage.store_headers_with_sizes(
+                &account.email,
+                folder,
+                *validity,
+                &batch.messages,
+                &batch.sizes,
+            )?;
             publish_notifications(storage, events, job, *validity)?;
             if end == uids.len() {
+                storage.mark_folder_sync_complete(&account.email, folder, *validity)?;
                 queue.headers_cached(&account.email, folder, *validity);
                 if queue.is_outgoing(&account.email, folder) {
                     events.send_blocking(Event::SentCacheChanged(account.email.clone()))?;
@@ -158,42 +288,14 @@ fn execute(
                 enqueue_bodies(storage, queue, job, *validity, Some(*before))?;
             }
         }
-        Task::Body { validity, uid, .. } => {
-            if queue.headers_only(&account.email, folder)
-                || storage.validity(&account.email, folder)? != Some(*validity)
-            {
-                return Ok(());
-            }
-            let Some(message) = storage.message(&account.email, folder, *uid)? else {
-                return Ok(());
-            };
-            if message.body_loaded {
-                queue.body_cached(&account.email, folder, *validity, *uid);
-                return Ok(());
-            }
-            let fetched = match storage.cached_body_copy(&account.email, &message, false)? {
-                Some(cached) => cached,
-                None => connections.execute_body(account, &queue.cancellation, 0, |mail| {
-                    mail.cached_body(folder, *validity, *uid)
-                })?,
-            };
-            queue.checkpoint(job)?;
-            if let Some(mut message) =
-                storage.store_body(&account.email, folder, Some(*validity), &fetched)?
-            {
-                queue.body_cached(&account.email, folder, *validity, *uid);
-                if queue.visible(&account.email, folder)
-                    || !message.calendar_events.is_empty()
-                    || !message.tickets.is_empty()
-                {
-                    message.prepare_display();
-                    events.send_blocking(Event::CacheBody(
-                        account.email.clone(),
-                        folder.clone(),
-                        message,
-                    ))?;
-                }
-            }
+        Task::Body { .. } => {
+            execute_body_batch(
+                storage,
+                queue,
+                events,
+                connections,
+                std::slice::from_ref(job),
+            )?;
         }
     }
     Ok(())

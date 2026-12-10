@@ -1,8 +1,25 @@
 use std::cell::RefCell;
-use webkit6::WebView;
+use webkit6::{WebView, prelude::WebViewExt};
 
 thread_local! {
     static CURRENT: RefCell<Option<WebView>> = const { RefCell::new(None) };
+}
+
+pub fn warm() {
+    CURRENT.with(|current| {
+        if current.borrow().is_some() {
+            return;
+        }
+        let settings = webkit6::Settings::builder()
+            .enable_javascript(true)
+            .enable_javascript_markup(false)
+            .enable_html5_local_storage(false)
+            .auto_load_images(false)
+            .build();
+        let view = WebView::builder().settings(&settings).build();
+        view.load_html("", Some("about:blank"));
+        *current.borrow_mut() = Some(view);
+    });
 }
 
 pub fn create(settings: &webkit6::Settings, manager: &webkit6::UserContentManager) -> WebView {

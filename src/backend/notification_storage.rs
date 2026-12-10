@@ -101,6 +101,61 @@ impl Storage {
         Ok(())
     }
 
+    pub(super) fn observe_notifications_delta(
+        transaction: &Transaction<'_>,
+        mailbox: Mailbox,
+        account: &str,
+        folder: &str,
+        validity: u32,
+        changed: &[(u32, bool)],
+    ) -> Result<()> {
+        if !folder.eq_ignore_ascii_case("INBOX") {
+            return Ok(());
+        }
+        let checkpoint: Option<(u32, u32)> = transaction
+            .query_row(
+                "SELECT uid_validity,last_uid FROM rust_notification_folders WHERE account_id=?1 AND folder=?2",
+                params![account, folder],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let baseline = match checkpoint {
+            Some((epoch, uid)) if epoch == validity => Some(uid),
+            Some(_) => None,
+            None => transaction.query_row(
+                "SELECT max(uid) FROM rust_headers WHERE id BETWEEN ?1 AND ?2",
+                params![mailbox.first(), mailbox.last()],
+                |row| row.get::<_, Option<u32>>(0),
+            )?,
+        };
+        for &(uid, unread) in changed {
+            if !unread {
+                transaction.execute(
+                    "DELETE FROM rust_notification_pending WHERE account_id=?1 AND folder=?2 AND uid_validity=?3 AND uid=?4",
+                    params![account, folder, validity, uid],
+                )?;
+            } else if let Some(baseline) = baseline
+                && uid > baseline
+            {
+                transaction.execute(
+                    "INSERT OR IGNORE INTO rust_notification_pending VALUES (?1,?2,?3,?4)",
+                    params![account, folder, validity, uid],
+                )?;
+            }
+        }
+        let last_uid = changed
+            .iter()
+            .map(|(uid, _)| *uid)
+            .max()
+            .unwrap_or(0)
+            .max(baseline.unwrap_or(0));
+        transaction.execute(
+            "INSERT OR REPLACE INTO rust_notification_folders VALUES (?1,?2,?3,?4)",
+            params![account, folder, validity, last_uid],
+        )?;
+        Ok(())
+    }
+
     pub fn expect_restored_messages(
         &mut self,
         account: &str,

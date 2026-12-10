@@ -234,6 +234,10 @@ impl Storage {
                  AND trim(h.message_id, '<> ' || char(9) || char(10) || char(13))=?2)",
                 params![account, id],
             )?;
+            transaction.execute(
+                "DELETE FROM rust_folder_sync WHERE account_id=?1 AND folder=?2",
+                params![account, target.folder],
+            )?;
             Ok(())
         })
     }
@@ -362,6 +366,7 @@ impl Storage {
         )
     }
 
+    #[cfg(test)]
     pub fn reconcile_since(
         &mut self,
         account: &str,
@@ -395,7 +400,15 @@ impl Storage {
                     "DELETE FROM rust_headers WHERE id BETWEEN ?1 AND ?2",
                     params![mailbox.first(), mailbox.last()],
                 )?;
+                transaction.execute(
+                    "DELETE FROM rust_message_sizes WHERE account_id=?1 AND folder=?2",
+                    params![account, folder],
+                )?;
             }
+            transaction.execute(
+                "DELETE FROM rust_folder_sync WHERE account_id=?1 AND folder=?2",
+                params![account, folder],
+            )?;
             let existing = Self::uids(transaction, mailbox)?;
             let removed = Self::removed_in(transaction, account, folder, validity)?;
             let kept: HashSet<_> = live

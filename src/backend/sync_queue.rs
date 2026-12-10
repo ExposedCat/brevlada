@@ -159,9 +159,17 @@ pub struct SyncQueue {
 impl SyncQueue {
     // A cancelled job must yield even if foreground work finished in the meantime.
     pub fn checkpoint(&self, job: &Job) -> anyhow::Result<()> {
+        self.checkpoint_batch(std::slice::from_ref(job))
+    }
+
+    pub fn checkpoint_batch(&self, jobs: &[Job]) -> anyhow::Result<()> {
         let state = self.state.0.lock().unwrap();
         anyhow::ensure!(
-            !state.closed && !state.paused && !state.interrupted.contains(&job.key()),
+            !state.closed
+                && !state.paused
+                && jobs
+                    .iter()
+                    .all(|job| !state.interrupted.contains(&job.key())),
             "Background sync interrupted by opened messages"
         );
         Ok(())
@@ -471,7 +479,12 @@ impl SyncQueue {
         self.state.1.notify_all();
     }
 
+    #[cfg(test)]
     pub fn pop(&self) -> Option<Job> {
+        self.pop_batch(1).and_then(|mut batch| batch.pop())
+    }
+
+    pub fn pop_batch(&self, max_bodies: usize) -> Option<Vec<Job>> {
         let mut state = self.state.0.lock().unwrap();
         loop {
             if state.closed {
@@ -479,41 +492,89 @@ impl SyncQueue {
             }
             let next = state.next();
             if let Some(index) = next {
-                let job = state.jobs.remove(index);
-                *state.active.entry(job.account.email.clone()).or_default() += 1;
-                state.running.insert(job.key(), job.clone());
-                return Some(job);
+                let first = state.jobs.remove(index);
+                *state.active.entry(first.account.email.clone()).or_default() += 1;
+                state.running.insert(first.key(), first.clone());
+                let mut batch = vec![first];
+                if max_bodies > 1
+                    && let Task::Body {
+                        validity, preview, ..
+                    } = batch[0].task
+                {
+                    let account_email = batch[0].account.email.clone();
+                    let folder = batch[0].folder.clone();
+                    while batch.len() < max_bodies {
+                        let next_body = state
+                            .jobs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, job)| {
+                                job.account.email == account_email
+                                    && job.folder == folder
+                                    && matches!(
+                                        job.task,
+                                        Task::Body {
+                                            validity: v,
+                                            preview: p,
+                                            ..
+                                        } if v == validity && p == preview
+                                    )
+                            })
+                            .min_by_key(|(_, job)| job.priority(&state.expanded))
+                            .map(|(idx, _)| idx);
+                        let Some(idx) = next_body else {
+                            break;
+                        };
+                        let job = state.jobs.remove(idx);
+                        state.running.insert(job.key(), job.clone());
+                        batch.push(job);
+                    }
+                }
+                return Some(batch);
             }
             state = self.state.1.wait(state).unwrap();
         }
     }
 
+    #[cfg(test)]
     pub fn finish(&self, job: &Job, success: bool) {
+        self.finish_batch(std::slice::from_ref(job), success);
+    }
+
+    pub fn finish_batch(&self, jobs: &[Job], success: bool) {
+        let Some(first) = jobs.first() else {
+            return;
+        };
         let mut state = self.state.0.lock().unwrap();
-        state.known.remove(&job.key());
-        state.running.remove(&job.key());
-        let interrupted = state.interrupted.remove(&job.key());
-        state.failed += usize::from(!success && !interrupted);
-        *state.active.get_mut(&job.account.email).unwrap() -= 1;
-        if interrupted
-            && !success
-            && !state.closed
-            && !state.removed_accounts.contains(&job.account.email)
-        {
-            state.known.insert(job.key());
-            state.jobs.push(job.clone());
+        let mut any_failed = false;
+        for job in jobs {
+            let key = job.key();
+            state.known.remove(&key);
+            state.running.remove(&key);
+            let interrupted = state.interrupted.remove(&key);
+            if !success && !interrupted {
+                any_failed = true;
+            }
+            if interrupted
+                && !success
+                && !state.closed
+                && !state.removed_accounts.contains(&job.account.email)
+            {
+                state.known.insert(key);
+                state.jobs.push(job.clone());
+            }
         }
-        if !state
-            .known
-            .iter()
-            .any(|key| key.0 == job.account.email && key.1 == job.folder && matches!(key.2, 1 | 2))
-            && state
-                .rescan
-                .remove(&(job.account.email.clone(), job.folder.clone()))
+        state.failed += usize::from(any_failed);
+        *state.active.get_mut(&first.account.email).unwrap() -= 1;
+        if !state.known.iter().any(|key| {
+            key.0 == first.account.email && key.1 == first.folder && matches!(key.2, 1 | 2)
+        }) && state
+            .rescan
+            .remove(&(first.account.email.clone(), first.folder.clone()))
         {
             state.enqueue(Job {
                 task: Task::Scan,
-                ..job.clone()
+                ..first.clone()
             });
         }
         self.state.1.notify_all();
@@ -908,6 +969,57 @@ mod tests {
         assert_eq!(queue.pop().unwrap().folder, "Archive");
         queue.finish(&second, true);
         queue.finish(&third, true);
+        queue.close();
+    }
+
+    #[test]
+    fn pop_batch_coalesces_same_folder_bodies_and_requeues_on_interrupt() {
+        let queue = SyncQueue::default();
+        for uid in 1..=5 {
+            queue.push(job(
+                "a",
+                "INBOX",
+                Task::Body {
+                    validity: 7,
+                    uid,
+                    preview: true,
+                    timestamp: uid as i64,
+                },
+            ));
+        }
+        queue.push(job(
+            "a",
+            "INBOX",
+            Task::Body {
+                validity: 7,
+                uid: 99,
+                preview: false,
+                timestamp: 99,
+            },
+        ));
+        let batch = queue.pop_batch(4).unwrap();
+        let uids: Vec<u32> = batch
+            .iter()
+            .map(|j| match j.task {
+                Task::Body { uid, .. } => uid,
+                _ => panic!("expected body"),
+            })
+            .collect();
+        assert_eq!(uids, vec![5, 4, 3, 2]);
+        assert!(queue.checkpoint_batch(&batch).is_ok());
+        queue.pause_for_opened(true);
+        assert!(queue.checkpoint_batch(&batch).is_err());
+        queue.finish_batch(&batch, false);
+        assert_eq!(queue.status().unwrap().failed, 0);
+        assert_eq!(queue.queued_len(), 6);
+        queue.pause_for_opened(false);
+        let resumed = queue.pop_batch(10).unwrap();
+        assert_eq!(resumed.len(), 5);
+        queue.finish_batch(&resumed, true);
+        let non_preview = queue.pop_batch(10).unwrap();
+        assert_eq!(non_preview.len(), 1);
+        queue.finish_batch(&non_preview, true);
+        assert_eq!(queue.queued_len(), 0);
         queue.close();
     }
 }

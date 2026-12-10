@@ -106,6 +106,7 @@ dependencies = [
  "glib-build-tools",
  "gtk4",
  "imap",
+ "imap-proto",
  "libadwaita",
  "libspelling",
  "lol_html",

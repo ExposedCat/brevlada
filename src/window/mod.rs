@@ -292,6 +292,7 @@ pub fn create(app: &adw::Application, engine: &Rc<crate::application::Engine>) {
         if let Some(timer) = status_timer.borrow_mut().take() {
             timer.remove();
         }
+        ui::body_renderer::clear();
         glib::Propagation::Proceed
     });
     let weak = Rc::downgrade(&state);
@@ -302,6 +303,7 @@ pub fn create(app: &adw::Application, engine: &Rc<crate::application::Engine>) {
     });
     state.send(Command::Discover);
     window.present();
+    glib::idle_add_local_once(ui::body_renderer::warm);
 }
 
 impl State {

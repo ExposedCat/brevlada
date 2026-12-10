@@ -121,6 +121,7 @@ impl Mail {
         validity: u32,
         uids: &[u32],
     ) -> Result<Vec<u32>> {
+        self.state.invalidate();
         present(&mut self.session, folder, validity, uids)
     }
 
@@ -133,6 +134,7 @@ impl Mail {
         folder: &str,
         terms: &[Term],
     ) -> Result<(u32, Vec<u32>)> {
+        self.state.invalidate();
         search(&mut self.session, folder, terms)
     }
 
@@ -142,10 +144,13 @@ impl Mail {
         validity: u32,
         uids: &[u32],
     ) -> Result<Vec<Message>> {
-        ensure!(
-            self.session.examine(folder)?.uid_validity == Some(validity),
-            "Mailbox changed during conversation search"
-        );
+        self.state.ensure_selected(
+            &mut self.session,
+            folder,
+            false,
+            Some(validity),
+            "Mailbox changed during conversation search",
+        )?;
         mail_headers::fetch(
             &mut self.session,
             folder,

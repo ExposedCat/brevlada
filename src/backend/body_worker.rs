@@ -104,13 +104,25 @@ fn load_with(
             request.load_inline,
         )? {
             Some(cached) => cached,
-            None => connections.execute_body_priority(
-                &request.account,
-                queue,
-                request.selection,
-                request.opened(),
-                |mail| mail.body_with_validity(&request.folder, request.uid, validity, true),
-            )?,
+            None => {
+                let size_hint =
+                    storage.message_size(&request.account.email, &request.folder, request.uid)?;
+                connections.execute_body_priority(
+                    &request.account,
+                    queue,
+                    request.selection,
+                    request.opened(),
+                    |mail| {
+                        mail.body_with_validity_hint(
+                            &request.folder,
+                            request.uid,
+                            validity,
+                            true,
+                            size_hint,
+                        )
+                    },
+                )?
+            }
         };
         fetched.is_draft |= message.is_draft;
         if fetched.is_draft && fetched.message_id.is_empty() {

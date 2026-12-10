@@ -99,11 +99,7 @@ impl Part<'_> {
     }
 
     pub fn body_raw(&self) -> Result<Cow<'_, [u8]>, MailParseError> {
-        Ok(match self.transfer_encoding().as_deref() {
-            Some("base64") => Cow::Owned(transfer::base64(self.content)?),
-            Some("quoted-printable") => Cow::Owned(transfer::quoted_printable(self.content)),
-            _ => Cow::Borrowed(self.content),
-        })
+        decode_transfer(self.transfer_encoding().as_deref(), self.content)
     }
 
     pub fn body_len(&self) -> Result<usize, MailParseError> {
@@ -117,48 +113,65 @@ impl Part<'_> {
 
     pub fn body(&self) -> Result<String, MailParseError> {
         let bytes = self.body_raw()?;
-        let text = match Charset::for_label(self.ctype.charset.as_bytes()) {
-            Some(charset) => charset.decode(&bytes).0,
-            None => charset::decode_ascii(&bytes),
-        };
-        Ok(text.into_owned())
+        Ok(decode_text(&self.ctype.charset, &bytes))
     }
 
     pub fn calendar_body(&self) -> Result<String, MailParseError> {
         let raw = self.body_raw()?;
-        let mut bytes = Vec::with_capacity(raw.len());
-        let mut index = 0;
-        while index < raw.len() {
-            let fold = if raw[index..].starts_with(b"\r\n") {
-                2
-            } else if raw[index] == b'\n' {
-                1
-            } else {
-                0
-            };
-            if fold > 0
-                && raw
-                    .get(index + fold)
-                    .is_some_and(|ch| matches!(ch, b' ' | b'\t'))
-            {
-                index += fold + 1;
-            } else {
-                bytes.push(raw[index]);
-                index += 1;
-            }
-        }
-        let label = self
-            .ctype
-            .params
-            .get("charset")
-            .map(String::as_str)
-            .unwrap_or("utf-8");
-        Ok(Charset::for_label(label.as_bytes())
-            .unwrap_or(Charset::for_label(b"utf-8").unwrap())
-            .decode(&bytes)
-            .0
-            .into_owned())
+        Ok(decode_calendar(
+            self.ctype.params.get("charset").map(String::as_str),
+            &raw,
+        ))
     }
+}
+
+pub(super) fn decode_transfer<'a>(
+    encoding: Option<&str>,
+    content: &'a [u8],
+) -> Result<Cow<'a, [u8]>, MailParseError> {
+    Ok(match encoding {
+        Some("base64") => Cow::Owned(transfer::base64(content)?),
+        Some("quoted-printable") => Cow::Owned(transfer::quoted_printable(content)),
+        _ => Cow::Borrowed(content),
+    })
+}
+
+pub(super) fn decode_text(charset_label: &str, bytes: &[u8]) -> String {
+    let text = match Charset::for_label(charset_label.as_bytes()) {
+        Some(charset) => charset.decode(bytes).0,
+        None => charset::decode_ascii(bytes),
+    };
+    text.into_owned()
+}
+
+pub(super) fn decode_calendar(charset_label: Option<&str>, raw: &[u8]) -> String {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut index = 0;
+    while index < raw.len() {
+        let fold = if raw[index..].starts_with(b"\r\n") {
+            2
+        } else if raw[index] == b'\n' {
+            1
+        } else {
+            0
+        };
+        if fold > 0
+            && raw
+                .get(index + fold)
+                .is_some_and(|ch| matches!(ch, b' ' | b'\t'))
+        {
+            index += fold + 1;
+        } else {
+            bytes.push(raw[index]);
+            index += 1;
+        }
+    }
+    let label = charset_label.unwrap_or("utf-8");
+    Charset::for_label(label.as_bytes())
+        .unwrap_or(Charset::for_label(b"utf-8").unwrap())
+        .decode(&bytes)
+        .0
+        .into_owned()
 }
 
 #[cfg(test)]
