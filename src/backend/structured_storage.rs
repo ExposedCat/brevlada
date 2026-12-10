@@ -3,20 +3,51 @@ use anyhow::Result;
 use rusqlite::{Connection, Transaction, params};
 
 pub(super) fn store(connection: &Connection, id: i64, message: &Message) -> Result<()> {
-    let html = Html::new(&message.body_html);
-    let parcels = parcel::parse_message_in(message, &html);
-    let receipts = receipt::parse_in(&html);
+    store_in(
+        connection,
+        id,
+        message,
+        &Html::new(&message.body_html),
+        true,
+    )
+}
+
+pub(super) fn store_in(
+    connection: &Connection,
+    id: i64,
+    message: &Message,
+    html: &Html<'_>,
+    may_exist: bool,
+) -> Result<()> {
+    let (parcels, receipts) = if message.body_html.is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        (
+            parcel::parse_message_in(message, html),
+            receipt::parse_in(html),
+        )
+    };
     if parcels.is_empty() && receipts.is_empty() {
-        connection
-            .prepare_cached("DELETE FROM rust_message_items WHERE header_id=?1")?
-            .execute([id])?;
+        if may_exist {
+            connection
+                .prepare_cached("DELETE FROM rust_message_items WHERE header_id=?1")?
+                .execute([id])?;
+        }
     } else {
         connection
             .prepare_cached("INSERT OR REPLACE INTO rust_message_items VALUES (?1,?2,?3)")?
             .execute(params![
                 id,
-                serde_json::to_string(&parcels)?,
-                serde_json::to_string(&receipts)?
+                if parcels.is_empty() {
+                    std::borrow::Cow::Borrowed("[]")
+                } else {
+                    std::borrow::Cow::Owned(serde_json::to_string(&parcels)?)
+                },
+                if receipts.is_empty() {
+                    std::borrow::Cow::Borrowed("[]")
+                } else {
+                    std::borrow::Cow::Owned(serde_json::to_string(&receipts)?)
+                },
             ])?;
     }
     Ok(())

@@ -18,7 +18,11 @@ pub fn key(message: &Message) -> String {
 }
 
 pub fn recipients(message: &Message) -> Vec<(String, String)> {
-    let Ok(parsed) = mailparse::addrparse(&message.recipients) else {
+    recipients_in(&message.recipients)
+}
+
+pub fn recipients_in(raw: &str) -> Vec<(String, String)> {
+    let Ok(parsed) = mailparse::addrparse(raw) else {
         return Vec::new();
     };
     let mut seen = std::collections::HashSet::new();
@@ -37,6 +41,22 @@ pub fn recipients(message: &Message) -> Vec<(String, String)> {
         .collect()
 }
 
+pub fn has_recipient(raw: &str, correspondent: &str) -> bool {
+    if !raw.contains('@') {
+        return false;
+    }
+    let Ok(parsed) = mailparse::addrparse(raw) else {
+        return false;
+    };
+    parsed.into_inner().into_iter().any(|item| match item {
+        mailparse::MailAddr::Single(item) => address(&item.addr) == correspondent,
+        mailparse::MailAddr::Group(group) => group
+            .addrs
+            .into_iter()
+            .any(|item| address(&item.addr) == correspondent),
+    })
+}
+
 pub fn list_identity(message: &Message) -> (String, String) {
     message
         .list_recipient
@@ -53,9 +73,7 @@ pub fn list_key(message: &Message) -> String {
 
 pub fn matches(message: &Message, correspondent: &str, outgoing: bool) -> bool {
     if outgoing {
-        recipients(message)
-            .iter()
-            .any(|(_, email)| email == correspondent)
+        has_recipient(&message.recipients, correspondent)
     } else {
         key(message) == correspondent
     }
@@ -79,27 +97,41 @@ impl Correspondence {
     pub fn groups(&self, messages: Vec<Message>) -> Vec<Vec<Message>> {
         let mut slots = HashMap::new();
         let mut grouped: Vec<Vec<Message>> = Vec::new();
-        for message in messages {
-            let outgoing = self.outgoing || self.own.contains(&key(&message));
-            let identities = if outgoing {
-                recipients(&message)
-                    .into_iter()
-                    .filter(|(_, email)| !self.own.contains(email))
-                    .map(Some)
-                    .collect()
+        for mut message in messages {
+            let sender_key = if self.outgoing {
+                None
             } else {
-                vec![None]
+                Some(key(&message))
             };
-            for recipient in identities {
-                let key = recipient
-                    .as_ref()
-                    .map_or_else(|| key(&message), |(_, email)| email.clone());
+            let outgoing = sender_key
+                .as_deref()
+                .is_none_or(|sender| self.own.contains(sender));
+            if !outgoing {
+                let key = sender_key.unwrap();
                 let slot = *slots.entry(key).or_insert_with(|| {
                     grouped.push(Vec::new());
                     grouped.len() - 1
                 });
+                message.list_recipient = None;
+                grouped[slot].push(message);
+                continue;
+            }
+            let mut identities = recipients(&message)
+                .into_iter()
+                .filter(|(_, email)| !self.own.contains(email))
+                .peekable();
+            while let Some(recipient) = identities.next() {
+                let slot = *slots.entry(recipient.1.clone()).or_insert_with(|| {
+                    grouped.push(Vec::new());
+                    grouped.len() - 1
+                });
+                if identities.peek().is_none() {
+                    message.list_recipient = Some(recipient);
+                    grouped[slot].push(message);
+                    break;
+                }
                 grouped[slot].push(Message {
-                    list_recipient: recipient,
+                    list_recipient: Some(recipient),
                     ..message.clone()
                 });
             }

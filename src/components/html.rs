@@ -20,15 +20,23 @@ pub fn has_remote_media(message: &Message) -> bool {
         return false;
     }
     let source = &message.body_html;
+    if !html::contains_ascii_case_insensitive(source, b"src")
+        && !html::contains_ascii_case_insensitive(source, b"poster")
+    {
+        return false;
+    }
+    if let Some(found) = fast_has_remote_media(source) {
+        return found;
+    }
     if !html::streamable(source) {
+        static MEDIA_SELECTOR: LazyLock<Selector> =
+            LazyLock::new(|| Selector::parse(MEDIA).unwrap());
         let document = Html::parse_fragment(source);
-        return document
-            .select(&Selector::parse(MEDIA).unwrap())
-            .any(|element| {
-                MEDIA_ATTRIBUTES
-                    .into_iter()
-                    .any(|attribute| element.value().attr(attribute).is_some_and(remote))
-            });
+        return document.select(&MEDIA_SELECTOR).any(|element| {
+            MEDIA_ATTRIBUTES
+                .into_iter()
+                .any(|attribute| element.value().attr(attribute).is_some_and(remote))
+        });
     }
     let check = |element: &mut Element<'_, '_>| {
         let remote = MEDIA_ATTRIBUTES.into_iter().any(|attribute| {
@@ -57,6 +65,101 @@ pub fn has_remote_media(message: &Message) -> bool {
     .is_err()
 }
 
+fn fast_has_remote_media(source: &str) -> Option<bool> {
+    let bytes = source.as_bytes();
+    let mut pos = 0;
+    let mut name_buf = [0u8; 16];
+    while let Some(rel) = memchr::memchr(b'<', &bytes[pos..]) {
+        let lt = pos + rel;
+        if lt + 1 >= bytes.len() {
+            break;
+        }
+        let next = bytes[lt + 1];
+        if next == b'!' {
+            pos = html::skip_bang_tag(bytes, lt)?;
+            continue;
+        }
+        if next == b'?' {
+            return None;
+        }
+        if next == b'/' {
+            pos = lt + 2 + memchr::memchr(b'>', &bytes[lt + 2..])? + 1;
+            continue;
+        }
+        if !next.is_ascii_alphabetic() {
+            pos = lt + 1;
+            continue;
+        }
+        let (len, cursor) = html::read_tag_name(bytes, lt + 1, &mut name_buf)?;
+        if cursor < bytes.len()
+            && !matches!(
+                bytes[cursor],
+                b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c'
+            )
+        {
+            return None;
+        }
+        let name = std::str::from_utf8(&name_buf[..len]).ok()?;
+        match name {
+            "svg" | "math" | "select" | "template" | "frameset" | "xmp" | "iframe" | "noembed"
+            | "noframes" | "noscript" | "plaintext" | "textarea" | "title" => return None,
+            "script" | "style" => {
+                let (tag_end, _) = html::scan_tag_end(bytes, cursor)?;
+                let (body_end, close_end) =
+                    html::find_closing_rawtext_range(bytes, tag_end, name.as_bytes())?;
+                if name == "script"
+                    && memchr::memmem::find(&bytes[tag_end..body_end], b"<!--").is_some()
+                {
+                    return None;
+                }
+                pos = close_end;
+            }
+            "img" | "image" | "source" | "video" => {
+                let mut seen_src = false;
+                let mut seen_srcset = false;
+                let mut seen_poster = false;
+                let (next_pos, found) = html::scan_attributes(source, cursor, |attr, val| {
+                    let check_attr = match (name, attr.len()) {
+                        ("img" | "image", 3) if attr.eq_ignore_ascii_case(b"src") => {
+                            let first = !seen_src;
+                            seen_src = true;
+                            first
+                        }
+                        ("img" | "image" | "source", 6) if attr.eq_ignore_ascii_case(b"srcset") => {
+                            let first = !seen_srcset;
+                            seen_srcset = true;
+                            first
+                        }
+                        ("video", 6) if attr.eq_ignore_ascii_case(b"poster") => {
+                            let first = !seen_poster;
+                            seen_poster = true;
+                            first
+                        }
+                        _ => false,
+                    };
+                    if check_attr && let Some(value) = val {
+                        if value.contains('&') {
+                            return Err(());
+                        }
+                        if remote(value) {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })?;
+                if found {
+                    return Some(true);
+                }
+                pos = next_pos;
+            }
+            _ => {
+                pos = html::scan_tag_end(bytes, cursor)?.0;
+            }
+        }
+    }
+    Some(false)
+}
+
 const MEDIA: &str = "img[src], img[srcset], source[srcset], video[poster]";
 const MEDIA_ATTRIBUTES: [&str; 3] = ["src", "srcset", "poster"];
 
@@ -80,11 +183,14 @@ pub fn document(message: &Message, hide_quotes: bool, media: bool) -> String {
     let body = if plain_text_body {
         plain_text(&message.body_text, hide_quotes)
     } else {
-        original.content.clone()
+        original.content
     };
     static CID: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r#"(?i)cid:([^\s"'<>)]+)"#).unwrap());
-    let body = if media && !message.inline_media.is_empty() {
+    let body = if media
+        && !message.inline_media.is_empty()
+        && html::contains_ascii_case_insensitive(&body, b"cid:")
+    {
         CID.replace_all(&body, |captures: &regex::Captures<'_>| {
             let id = captures[1].to_ascii_lowercase();
             message
@@ -98,12 +204,28 @@ pub fn document(message: &Message, hide_quotes: bool, media: bool) -> String {
     } else {
         body
     };
-    format!(
-        "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:;\"><style>{}</style>{}</head><body{}><div id='brevlada-content' data-plain-text='{plain_text_body}' data-hide-quotes='{hide_quotes}'>{body}</div></body></html>",
-        theme::HTML_CSS,
-        original.styles,
-        original.attributes,
-    )
+    let mut output = String::with_capacity(
+        280 + theme::HTML_CSS.len()
+            + original.styles.len()
+            + original.attributes.len()
+            + body.len(),
+    );
+    output.push_str(
+        "<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:;\"><style>",
+    );
+    output.push_str(theme::HTML_CSS);
+    output.push_str("</style>");
+    output.push_str(&original.styles);
+    output.push_str("</head><body");
+    output.push_str(&original.attributes);
+    output.push_str("><div id='brevlada-content' data-plain-text='");
+    output.push_str(if plain_text_body { "true" } else { "false" });
+    output.push_str("' data-hide-quotes='");
+    output.push_str(if hide_quotes { "true" } else { "false" });
+    output.push_str("'>");
+    output.push_str(&body);
+    output.push_str("</div></body></html>");
+    output
 }
 
 /// Writes what html5ever's serializer writes for `root`, without its
@@ -208,19 +330,31 @@ fn serialize(html: &mut String, root: NodeRef<'_, Node>, include_root: bool) {
 }
 
 fn escape(html: &mut String, text: &str, attribute: bool) {
+    let bytes = text.as_bytes();
     let mut written = 0;
-    for (index, special) in text.match_indices(|character| {
-        matches!(character, '&' | '\u{a0}' | '<' | '>') || attribute && character == '"'
-    }) {
+    let mut index = 0;
+    while index < bytes.len() {
+        let replacement = match bytes[index] {
+            b'&' => "&amp;",
+            b'<' => "&lt;",
+            b'>' => "&gt;",
+            b'"' if attribute => "&quot;",
+            0xC2 if bytes.get(index + 1) == Some(&0xA0) => {
+                html.push_str(&text[written..index]);
+                html.push_str("&nbsp;");
+                index += 2;
+                written = index;
+                continue;
+            }
+            _ => {
+                index += 1;
+                continue;
+            }
+        };
         html.push_str(&text[written..index]);
-        html.push_str(match special {
-            "&" => "&amp;",
-            "\u{a0}" => "&nbsp;",
-            "<" => "&lt;",
-            ">" => "&gt;",
-            _ => "&quot;",
-        });
-        written = index + special.len();
+        html.push_str(replacement);
+        index += 1;
+        written = index;
     }
     html.push_str(&text[written..]);
 }

@@ -5,7 +5,7 @@ use rusqlite::params;
 
 impl Storage {
     pub(in crate::backend) fn search_folders(&self, account: &str) -> Result<Vec<String>> {
-        let mut statement = self.0.prepare(
+        let mut statement = self.0.prepare_cached(
             "SELECT folder FROM rust_folders WHERE account_id=?1
              UNION SELECT folder FROM rust_headers WHERE account_id=?1 AND folder IS NOT NULL
              ORDER BY folder",
@@ -25,7 +25,7 @@ impl Storage {
         if sender.is_empty() || identifier.trim().is_empty() {
             return Ok(Vec::new());
         }
-        let mut statement = self.0.prepare(concat!(
+        let mut statement = self.0.prepare_cached(concat!(
             messages::select!(),
             " WHERE h.account_id=?1 AND h.folder=?2 AND h.sender_key=?3
              AND instr(lower(h.sender), ?3) > 0 ORDER BY h.timestamp, h.uid"
@@ -50,7 +50,7 @@ impl Storage {
         folder: &str,
         mut visit: impl FnMut(Message) -> bool,
     ) -> Result<()> {
-        let mut statement = self.0.prepare(
+        let mut statement = self.0.prepare_cached(
             "SELECT h.uid, h.message_id, h.subject, h.sender, h.reply_to, h.recipients, h.cc,
              h.timestamp, h.date, h.is_read, h.is_flagged, coalesce(b.body_text, ''),
              coalesce(b.html_text, ''), h.uid_validity, h.read_revision, h.flag_revision
@@ -86,7 +86,7 @@ impl Storage {
     }
 
     pub fn sender_headers(&self, account: &str, folder: &str) -> Result<Vec<Message>> {
-        let mut statement = self.0.prepare(concat!(
+        let mut statement = self.0.prepare_cached(concat!(
             messages::select!(
                 "coalesce(b.body_text, ''), '', '[]', coalesce(b.html_text, ''), \
                  coalesce(b.html_tickets, '[]'), \
@@ -103,7 +103,7 @@ impl Storage {
             message.body_loaded = false;
             message.inline_media_loaded = false;
             if message.tickets.is_empty() {
-                message.tickets = messages::json(row, 30)?;
+                message.tickets = messages::json_vec(row, 30)?;
             }
             let html = row.get_ref(29)?.as_str()?;
             if !html.is_empty() || row.get::<_, bool>(31)? {

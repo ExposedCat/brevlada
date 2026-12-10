@@ -19,34 +19,73 @@ fn parse_inner(
     inline: bool,
 ) -> Result<Message> {
     let mail = mime::parse(bytes)?;
-    let header = |name| mail.header(name).unwrap_or_default();
-    let date = header("Date");
-    let references = format!("{} {}", header("References"), header("In-Reply-To"));
+    let mut date = String::new();
+    let mut message_id_raw = String::new();
+    let mut subject = String::new();
+    let mut sender = String::new();
+    let mut reply_to = String::new();
+    let mut recipients = String::new();
+    let mut cc = String::new();
+    let mut in_reply_to_raw = String::new();
+    let mut references_raw = String::new();
+    let mut list_unsubscribe = String::new();
+    let mut list_unsubscribe_post = String::new();
+    let mut seen = 0u16;
+    const ALL_HEADERS: u16 = (1 << 11) - 1;
+    for header in &mail.headers {
+        let key = header.get_key_raw();
+        let (bit, slot): (u16, &mut String) = match key.len() {
+            2 if key.eq_ignore_ascii_case(b"to") => (1 << 0, &mut recipients),
+            2 if key.eq_ignore_ascii_case(b"cc") => (1 << 1, &mut cc),
+            4 if key.eq_ignore_ascii_case(b"date") => (1 << 2, &mut date),
+            4 if key.eq_ignore_ascii_case(b"from") => (1 << 3, &mut sender),
+            7 if key.eq_ignore_ascii_case(b"subject") => (1 << 4, &mut subject),
+            8 if key.eq_ignore_ascii_case(b"reply-to") => (1 << 5, &mut reply_to),
+            10 if key.eq_ignore_ascii_case(b"message-id") => (1 << 6, &mut message_id_raw),
+            10 if key.eq_ignore_ascii_case(b"references") => (1 << 7, &mut references_raw),
+            11 if key.eq_ignore_ascii_case(b"in-reply-to") => (1 << 8, &mut in_reply_to_raw),
+            16 if key.eq_ignore_ascii_case(b"list-unsubscribe") => (1 << 9, &mut list_unsubscribe),
+            21 if key.eq_ignore_ascii_case(b"list-unsubscribe-post") => {
+                (1 << 10, &mut list_unsubscribe_post)
+            }
+            _ => continue,
+        };
+        if seen & bit == 0 {
+            *slot = header.get_value();
+            seen |= bit;
+            if seen == ALL_HEADERS {
+                break;
+            }
+        }
+    }
+    let references: Vec<String> = references_raw
+        .split_whitespace()
+        .chain(in_reply_to_raw.split_whitespace())
+        .map(|s| s.trim_matches(['<', '>']).to_owned())
+        .collect();
+    let in_reply_to = {
+        let id = normalize_message_id(&in_reply_to_raw);
+        (!id.is_empty()).then(|| id.to_owned())
+    };
     let mut message = Message {
         uid,
-        message_id: normalize_message_id(&header("Message-ID")).to_string(),
-        subject: header("Subject"),
-        sender: header("From"),
-        reply_to: header("Reply-To"),
-        recipients: header("To"),
-        cc: header("Cc"),
-        in_reply_to: {
-            let value = header("In-Reply-To");
-            let id = normalize_message_id(&value);
-            (!id.is_empty()).then(|| id.to_owned())
+        message_id: normalize_message_id(&message_id_raw).to_owned(),
+        subject,
+        sender,
+        reply_to,
+        recipients,
+        cc,
+        in_reply_to,
+        timestamp: if date.is_empty() {
+            0
+        } else {
+            mailparse::dateparse(&date).unwrap_or_default()
         },
-        timestamp: mailparse::dateparse(&date).unwrap_or_default(),
         date,
-        references: references
-            .split_whitespace()
-            .map(|s| s.trim_matches(['<', '>']).to_string())
-            .collect(),
+        references,
         is_read,
         body_loaded,
-        unsubscribe: unsubscribe(
-            &header("List-Unsubscribe"),
-            &header("List-Unsubscribe-Post"),
-        ),
+        unsubscribe: unsubscribe(&list_unsubscribe, &list_unsubscribe_post),
         ..Default::default()
     };
     if body_loaded {
@@ -60,17 +99,26 @@ fn parse_inner(
 }
 
 fn unsubscribe(value: &str, post: &str) -> Option<Unsubscribe> {
-    let links: Vec<_> = value
-        .split(',')
-        .filter_map(|part| part.trim().strip_prefix('<')?.strip_suffix('>'))
-        .collect();
-    let url = links
-        .iter()
-        .find(|url| url.starts_with("https://"))
-        .or_else(|| links.iter().find(|url| url.starts_with("mailto:")))?;
+    if value.is_empty() {
+        return None;
+    }
+    let mut mailto = None;
+    let mut https = None;
+    for part in value.split(',') {
+        let Some(url) = part.trim().strip_prefix('<')?.strip_suffix('>') else {
+            continue;
+        };
+        if url.starts_with("https://") {
+            https = Some(url);
+            break;
+        } else if mailto.is_none() && url.starts_with("mailto:") {
+            mailto = Some(url);
+        }
+    }
+    let url = https.or(mailto)?;
     Some(Unsubscribe {
-        url: (*url).to_owned(),
-        one_click: Some(url.starts_with("https://") && post.trim() == "List-Unsubscribe=One-Click"),
+        url: url.to_owned(),
+        one_click: Some(https.is_some() && post.trim() == "List-Unsubscribe=One-Click"),
     })
 }
 

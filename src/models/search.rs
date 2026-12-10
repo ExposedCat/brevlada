@@ -40,6 +40,7 @@ impl Filters {
         self.from.is_none_or(|from| date >= from) && self.to.is_none_or(|to| date <= to)
     }
 
+    #[cfg(test)]
     pub fn rank_fields(&self, fields: &[String], query: &str) -> Option<u8> {
         self.rank(query, |index| fields[index].contains(query))
     }
@@ -84,31 +85,35 @@ impl Filters {
 
 /// Search the visible HTML text too, including older HTML-only cache entries.
 pub fn html_text(html: &str) -> String {
+    let is_block = |name: &str| {
+        matches!(
+            name,
+            "p" | "div"
+                | "br"
+                | "hr"
+                | "li"
+                | "tr"
+                | "td"
+                | "th"
+                | "section"
+                | "article"
+                | "blockquote"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "pre"
+        )
+    };
+    if let Some(text) = super::html::streamed_visible_text(html, is_block, None) {
+        return text;
+    }
     let text = super::html::layout_text(
         scraper::Html::parse_document(html).root_element(),
         |name| matches!(name, "script" | "style" | "head"),
-        |name| {
-            matches!(
-                name,
-                "p" | "div"
-                    | "br"
-                    | "hr"
-                    | "li"
-                    | "tr"
-                    | "td"
-                    | "th"
-                    | "section"
-                    | "article"
-                    | "blockquote"
-                    | "h1"
-                    | "h2"
-                    | "h3"
-                    | "h4"
-                    | "h5"
-                    | "h6"
-                    | "pre"
-            )
-        },
+        is_block,
     );
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

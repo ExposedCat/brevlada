@@ -5,7 +5,7 @@ use rusqlite::params;
 
 impl Storage {
     pub fn calendar_messages(&self, account: &str, event_uid: &str) -> Result<Vec<Message>> {
-        let mut statement = self.0.prepare(concat!(
+        let mut statement = self.0.prepare_cached(concat!(
             messages::select!(),
             " WHERE h.account_id=?1 AND h.calendar_events<>'[]'
              AND EXISTS(SELECT 1 FROM json_each(h.calendar_events) AS event WHERE json_extract(event.value, '$.uid')=?2)

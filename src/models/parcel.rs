@@ -141,8 +141,9 @@ pub fn parse_message_in(message: &Message, html: &Html) -> Vec<Parcel> {
     let item = ITEM
         .captures(&message.subject)
         .map(|capture| capture[1].to_owned());
-    let selector = Selector::parse("a[href]").unwrap();
-    let tracking_url = document.select(&selector).find_map(|link| {
+    static LINKS: std::sync::LazyLock<Selector> =
+        std::sync::LazyLock::new(|| Selector::parse("a[href]").unwrap());
+    let tracking_url = document.select(&LINKS).find_map(|link| {
         let title = link.text().collect::<String>();
         if title.to_ascii_lowercase().contains("track your order") {
             link.value()

@@ -13,8 +13,9 @@ pub fn start(path: PathBuf, queue: AvatarQueue, events: async_channel::Sender<Ev
         let pending = queue.clone();
         let events = events.clone();
         std::thread::spawn(move || {
+            let mut storage = None;
             while let Some(email) = pending.pop_lookup(priority_only) {
-                let event = match resolve(&path, &pending, &email) {
+                let event = match resolve(&path, &mut storage, &pending, &email) {
                     Ok(image) => Event::Avatar(email.clone(), image),
                     Err(_) => Event::AvatarError(email.clone()),
                 };
@@ -26,10 +27,14 @@ pub fn start(path: PathBuf, queue: AvatarQueue, events: async_channel::Sender<Ev
         });
     }
     std::thread::spawn(move || {
+        let mut storage = None;
         while let Some(email) = queue.pop() {
-            let cached = Storage::open(&path)
-                .and_then(|storage| storage.avatar(&email))
-                .ok()
+            if storage.is_none() {
+                storage = Storage::open_read_only(&path).ok();
+            }
+            let cached = storage
+                .as_ref()
+                .and_then(|storage| storage.avatar(&email).ok())
                 .flatten();
             if deliver_cached(&email, cached, &queue, &events).is_err() {
                 break;
@@ -62,8 +67,16 @@ fn deliver_cached(
 /// Answers from the cache when possible, otherwise looks the sender up and
 /// records the result — including "this sender has no avatar" — so that neither
 /// Google nor Gravatar is asked again for a while.
-fn resolve(path: &std::path::Path, queue: &AvatarQueue, email: &str) -> Result<Option<Vec<u8>>> {
-    let storage = Storage::open(path)?;
+fn resolve(
+    path: &std::path::Path,
+    storage: &mut Option<Storage>,
+    queue: &AvatarQueue,
+    email: &str,
+) -> Result<Option<Vec<u8>>> {
+    if storage.is_none() {
+        *storage = Some(Storage::open(path)?);
+    }
+    let storage = storage.as_ref().unwrap();
     if let Some(cached) = storage.avatar(email)?
         && avatars::is_fresh(cached.image.is_some(), cached.fetched_at, now())
     {
@@ -157,8 +170,9 @@ mod tests {
                 Some(b"\x89PNG\r\n\x1a\n"),
             )
             .unwrap();
+        let mut worker_storage = None;
         assert_eq!(
-            resolve(&path, &queue, "ada@example.com")
+            resolve(&path, &mut worker_storage, &queue, "ada@example.com")
                 .unwrap()
                 .as_deref(),
             Some(b"\x89PNG\r\n\x1a\n".as_slice())
@@ -168,10 +182,11 @@ mod tests {
             .store_avatar("grace@example.com", Source::None, None)
             .unwrap();
         assert!(
-            resolve(&path, &queue, "grace@example.com")
+            resolve(&path, &mut worker_storage, &queue, "grace@example.com")
                 .unwrap()
                 .is_none()
         );
+        drop(worker_storage);
         drop(storage);
         std::fs::remove_file(path).unwrap();
     }

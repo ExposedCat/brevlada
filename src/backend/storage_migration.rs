@@ -19,6 +19,16 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS rust_mailboxes (
     calendar_events TEXT NOT NULL, tickets TEXT NOT NULL, body_loaded BOOLEAN NOT NULL);
     CREATE INDEX IF NOT EXISTS rust_headers_date
     ON rust_headers (account_id, folder, timestamp DESC, uid DESC, sender_key);
+    CREATE INDEX IF NOT EXISTS rust_headers_sender
+    ON rust_headers (account_id, folder, sender_key, timestamp DESC, uid DESC);
+    CREATE INDEX IF NOT EXISTS rust_headers_calendar
+    ON rust_headers (account_id) WHERE calendar_events<>'[]';
+    CREATE INDEX IF NOT EXISTS rust_dashboard_subscriptions
+    ON rust_headers (account_id, timestamp DESC, uid DESC)
+    WHERE folder IS NOT NULL AND NOT is_draft AND NOT is_spam AND unsubscribe<>'null';
+    CREATE INDEX IF NOT EXISTS rust_subscription_counts
+    ON rust_headers (account_id, timestamp DESC)
+    WHERE folder IS NOT NULL AND NOT is_draft AND NOT is_spam;
     CREATE UNIQUE INDEX IF NOT EXISTS rust_headers_sent
     ON rust_headers (account_id, message_id) WHERE folder IS NULL;
     CREATE INDEX IF NOT EXISTS rust_headers_body_copy

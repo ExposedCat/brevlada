@@ -12,25 +12,21 @@ impl Storage {
     pub fn avatar(&self, email: &str) -> Result<Option<Cached>> {
         Ok(self
             .0
-            .query_row(
-                "SELECT image, fetched_at FROM rust_avatars WHERE email=?1",
-                params![email],
-                |row| {
-                    Ok(Cached {
-                        image: row.get(0)?,
-                        fetched_at: row.get(1)?,
-                    })
-                },
-            )
+            .prepare_cached("SELECT image, fetched_at FROM rust_avatars WHERE email=?1")?
+            .query_row(params![email], |row| {
+                Ok(Cached {
+                    image: row.get(0)?,
+                    fetched_at: row.get(1)?,
+                })
+            })
             .optional()?)
     }
 
     pub fn store_avatar(&self, email: &str, source: Source, image: Option<&[u8]>) -> Result<()> {
         let _write = self.1.lock()?;
-        self.0.execute(
-            "INSERT OR REPLACE INTO rust_avatars VALUES (?1,?2,?3,?4)",
-            params![email, source.as_str(), image, now()],
-        )?;
+        self.0
+            .prepare_cached("INSERT OR REPLACE INTO rust_avatars VALUES (?1,?2,?3,?4)")?
+            .execute(params![email, source.as_str(), image, now()])?;
         Ok(())
     }
 }

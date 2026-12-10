@@ -168,6 +168,7 @@ impl Message {
                 self.parcels = parcel::parse_message_in(self, &html);
             }
             self.calendar_events = calendar::events_in(self, &html);
+            self.display_prepared = true;
         }
         if self.body_loaded || !self.body_text.is_empty() || !self.body_html.is_empty() {
             self.list_preview = Some(crate::components::preview::message(self, &html));
@@ -261,8 +262,8 @@ pub fn threads<M: Borrow<Message>>(
         parents[b] = a;
     }
     {
-        let mut subjects = HashMap::new();
-        let mut ids = HashMap::new();
+        let mut subjects = HashMap::with_capacity(matched.len());
+        let mut ids = HashMap::with_capacity(matched.len());
         for (index, message) in matched.iter().enumerate() {
             let message = message.borrow();
             let subject = subject_key(&message.subject);
@@ -321,7 +322,7 @@ fn sort_groups<M: Borrow<Message>>(groups: &mut [Vec<M>]) {
     });
 }
 
-pub fn subject_key(mut subject: &str) -> String {
+pub fn strip_reply_prefixes(mut subject: &str) -> &str {
     const PREFIXES: [&str; 7] = ["re", "fw", "fwd", "aw", "antw", "回复", "转发"];
     while let Some(rest) = PREFIXES.iter().find_map(|prefix| {
         let (head, rest) = subject.split_at_checked(prefix.len())?;
@@ -330,7 +331,11 @@ pub fn subject_key(mut subject: &str) -> String {
     }) {
         subject = rest.trim_start();
     }
-    subject.trim().to_lowercase()
+    subject.trim()
+}
+
+pub fn subject_key(subject: &str) -> String {
+    search::lowercase(strip_reply_prefixes(subject))
 }
 
 #[cfg(test)]

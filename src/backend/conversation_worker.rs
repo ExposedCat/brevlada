@@ -34,6 +34,7 @@ pub(super) fn start(
 ) {
     std::thread::spawn(move || {
         let mut history = History::default();
+        let mut storage = None;
         while let Ok(mut command) = commands.recv() {
             for newer in commands.try_iter() {
                 command = newer;
@@ -44,7 +45,13 @@ pub(super) fn start(
             if !queue.current(*selection) {
                 continue;
             }
-            if let Err(error) = history.load(&path, &command, &queue, &events)
+            let result = (|| {
+                if storage.is_none() {
+                    storage = Some(Storage::open(&path)?);
+                }
+                history.load(storage.as_ref().unwrap(), &command, &queue, &events)
+            })();
+            if let Err(error) = result
                 && queue.current(*selection)
             {
                 eprintln!("Could not load conversation history: {error:#}");
@@ -56,7 +63,7 @@ pub(super) fn start(
 impl History {
     fn load(
         &mut self,
-        path: &std::path::Path,
+        storage: &Storage,
         command: &Command,
         queue: &BodyQueue,
         events: &async_channel::Sender<Event>,
@@ -72,7 +79,6 @@ impl History {
         else {
             return Ok(());
         };
-        let storage = Storage::open(path)?;
         let mut related = storage.related_messages(&account.email, folder, messages, *outgoing)?;
         if mail_conversation::terms(&account.email, messages).is_empty() {
             return Ok(());
@@ -142,7 +148,7 @@ impl History {
                         return Ok(());
                     }
                     if expected != Some(validity) {
-                        update(&storage, command, &mut related, queue, events)?;
+                        update(storage, command, &mut related, queue, events)?;
                     }
                     let missing = storage.missing_conversation_uids(
                         &account.email,
@@ -170,7 +176,7 @@ impl History {
                             return Ok(());
                         }
                         expected = Some(validity);
-                        update(&storage, command, &mut related, queue, events)?;
+                        update(storage, command, &mut related, queue, events)?;
                     }
                     for term in terms {
                         self.searched.insert(
@@ -181,7 +187,7 @@ impl History {
                 }
             }
             if !searched {
-                self.reconcile(&storage, command, &mut related, queue, events)?;
+                self.reconcile(storage, command, &mut related, queue, events)?;
                 return Ok(());
             }
         }
@@ -380,17 +386,16 @@ mod tests {
         let queue = BodyQueue::default();
         queue.select(2);
         let (events, received) = async_channel::unbounded();
+        let storage = Storage::open(std::path::Path::new(":memory:")).unwrap();
         for _ in 0..2 {
-            history
-                .load(std::path::Path::new(":memory:"), &command, &queue, &events)
-                .unwrap();
+            history.load(&storage, &command, &queue, &events).unwrap();
         }
         assert!(received.try_recv().is_err());
         for checked in history.searched.values_mut() {
             *checked = Instant::now() - RECHECK;
         }
         let error = history
-            .load(std::path::Path::new(":memory:"), &command, &queue, &events)
+            .load(&storage, &command, &queue, &events)
             .unwrap_err();
         assert!(error.to_string().contains("SSL or STARTTLS"));
         assert!(received.try_recv().is_err());

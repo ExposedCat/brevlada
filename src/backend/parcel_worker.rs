@@ -16,6 +16,7 @@ pub fn start(
 ) {
     std::thread::spawn(move || {
         let mut connections = Connections::default();
+        let mut storage = None;
         while let Ok(Command::ParcelHistory {
             account,
             folder,
@@ -32,7 +33,10 @@ pub fn start(
                 continue;
             }
             let result = (|| -> Result<()> {
-                let mut storage = Storage::open(&path)?;
+                if storage.is_none() {
+                    storage = Some(Storage::open(&path)?);
+                }
+                let storage = storage.as_mut().unwrap();
                 let mut messages = storage.parcel_sender_messages(
                     &account.email,
                     &folder,

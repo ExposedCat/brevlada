@@ -242,8 +242,13 @@ pub fn update_owned(
         .map(|object| object.borrow::<Row>().key.clone())
         .collect();
     let keys: Vec<_> = rows.iter().map(|row| row.key.clone()).collect();
+    let positions: HashMap<&str, usize> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| (key.as_str(), i))
+        .collect();
     assert_eq!(
-        keys.iter().collect::<HashSet<_>>().len(),
+        positions.len(),
         keys.len(),
         "List rows must have unique identities"
     );
@@ -266,11 +271,6 @@ pub fn update_owned(
                 glib::BoxedAnyObject::new(row)
             }
         })
-        .collect();
-    let positions: HashMap<&str, usize> = keys
-        .iter()
-        .enumerate()
-        .map(|(i, key)| (key.as_str(), i))
         .collect();
     let matches: Vec<(usize, usize)> = old
         .iter()

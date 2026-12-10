@@ -14,41 +14,71 @@ impl Storage {
     }
 
     pub fn dashboard(&self, accounts: &[String], now: i64, range: Range) -> Result<Vec<Entry>> {
-        let mut statement = self.0.prepare(concat!(
+        if accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.0.prepare_cached(concat!(
             "SELECT ", messages::columns!(),
-            ", '', '', '[]', h.account_id,coalesce(h.folder,''),coalesce(i.parcel_data,'[]'),coalesce(i.receipt_data,'[]')
+            ", '', '', '[]', h.account_id, coalesce(h.folder,''), coalesce(i.parcel_data,'[]'), coalesce(i.receipt_data,'[]'), h.sender_key
              FROM rust_headers h LEFT JOIN rust_message_items i ON i.header_id=h.id
              WHERE h.id IN (
-                SELECT id FROM rust_headers WHERE account_id IN (SELECT value FROM json_each(?1))
+                SELECT id FROM rust_headers INDEXED BY rust_dashboard_headers
+                WHERE account_id IN (SELECT value FROM json_each(?1))
                 AND folder IS NOT NULL AND NOT is_draft AND NOT is_spam
-                AND (parcels<>'[]' OR calendar_events<>'[]' OR tickets<>'[]' OR unsubscribe<>'null')
-                UNION SELECT id FROM rust_headers WHERE account_id IN (SELECT value FROM json_each(?1))
+                AND (parcels<>'[]' OR calendar_events<>'[]' OR tickets<>'[]')
+                UNION SELECT id FROM rust_headers INDEXED BY rust_dashboard_subscriptions
+                WHERE account_id IN (SELECT value FROM json_each(?1))
+                AND folder IS NOT NULL AND NOT is_draft AND NOT is_spam
+                AND unsubscribe<>'null'
+                UNION SELECT id FROM rust_headers INDEXED BY rust_headers_calendar
+                WHERE account_id IN (SELECT value FROM json_each(?1))
                 AND folder IS NULL AND NOT is_draft AND calendar_events<>'[]'
-                UNION SELECT h.id FROM rust_message_items i JOIN rust_headers h ON h.id=i.header_id
+                UNION SELECT h.id FROM rust_message_items i CROSS JOIN rust_headers h ON h.id=i.header_id
                 WHERE h.account_id IN (SELECT value FROM json_each(?1))
                 AND h.folder IS NOT NULL AND NOT h.is_draft AND NOT h.is_spam)
              ORDER BY h.timestamp DESC,h.folder<>'INBOX',h.uid DESC"
         ))?;
-        let sources = statement
-            .query_map(params![serde_json::to_string(accounts)?], |row| {
-                let mut message = messages::decode(row)?;
-                let parcels: Vec<crate::models::parcel::Parcel> = messages::json(row, 31)?;
-                if !parcels.is_empty() {
-                    message.parcels = parcels;
+        let mut seen_subscriptions = std::collections::HashSet::new();
+        let mut sources = Vec::new();
+        let mut rows = statement.query(params![serde_json::to_string(accounts)?])?;
+        while let Some(row) = rows.next()? {
+            let folder = row.get_ref(30)?.as_str()?;
+            if crate::backend::mail_sync::excluded_folder(folder, &[]) {
+                continue;
+            }
+            let has_items = row.get_ref(22)?.as_str()? != "[]"
+                || row.get_ref(23)?.as_str()? != "[]"
+                || row.get_ref(24)?.as_str()? != "[]"
+                || row.get_ref(31)?.as_str()? != "[]"
+                || row.get_ref(32)?.as_str()? != "[]";
+            if !has_items {
+                if folder.is_empty() || row.get_ref(21)?.as_str()? == "null" {
+                    continue;
                 }
-                message.receipts = messages::json(row, 32)?;
-                message.display_prepared = true;
-                Ok(Source {
-                    account: row.get(29)?,
-                    folder: row.get(30)?,
-                    message,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let sources = sources
-            .into_iter()
-            .filter(|source| !crate::backend::mail_sync::excluded_folder(&source.folder, &[]))
-            .collect();
+                let account = row.get_ref(29)?.as_str()?;
+                let sender_key = row.get_ref(33)?.as_str()?;
+                if !seen_subscriptions.insert((account.to_owned(), sender_key.to_owned())) {
+                    continue;
+                }
+            } else if !folder.is_empty() && row.get_ref(21)?.as_str()? != "null" {
+                let account = row.get_ref(29)?.as_str()?;
+                let sender_key = row.get_ref(33)?.as_str()?;
+                seen_subscriptions.insert((account.to_owned(), sender_key.to_owned()));
+            }
+            let mut message = messages::decode(row)?;
+            let parcels: Vec<crate::models::parcel::Parcel> = messages::json_vec(row, 31)?;
+            if !parcels.is_empty() {
+                message.parcels = parcels;
+            }
+            message.receipts = messages::json_vec(row, 32)?;
+            message.display_prepared = true;
+            sources.push(Source {
+                account: row.get(29)?,
+                folder: folder.to_owned(),
+                message,
+            });
+        }
+        drop(rows);
         let counts = self.subscription_counts(accounts, now)?;
         let mut entries = dashboard::entries(sources, now, range);
         for entry in &mut entries {

@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 impl Storage {
     pub fn uncached_uids(&self, account: &str, folder: &str) -> Result<Vec<u32>> {
-        let mut statement = self.0.prepare(
+        let mut statement = self.0.prepare_cached(
             "SELECT uid FROM rust_headers WHERE account_id=?1 AND folder=?2 AND NOT body_loaded
              ORDER BY timestamp DESC, uid DESC",
         )?;
@@ -89,44 +89,150 @@ impl Storage {
         let (timestamp, uid) = before
             .map(|(timestamp, uid)| (timestamp, i64::from(uid)))
             .unwrap_or((i64::MAX, i64::MAX));
-        let mut candidates = self.0.prepare_cached(
-            "SELECT id, sender, recipients FROM rust_headers
-             WHERE account_id=?1 AND folder=?2
-             AND (timestamp, uid) < (?3, ?4)
-             AND (?5 OR sender_key=?6 OR sender_key IN (SELECT value FROM json_each(?7)))
-             ORDER BY timestamp DESC, uid DESC",
-        )?;
-        let mut rows = candidates.query(params![
-            account,
-            folder,
-            timestamp,
-            uid,
-            scope.outgoing,
-            recipient,
-            serde_json::to_string(&scope.own)?
-        ])?;
-        let mut statement = self.0.prepare_cached(concat!(
-            messages::select!("coalesce(b.body_text, ''), coalesce(b.body_html, ''), '[]'"),
-            " WHERE h.id=?1"
-        ))?;
-        let mut page = Vec::new();
-        while page.len() < limit
-            && let Some(row) = rows.next()?
-        {
-            let candidate = Message {
-                sender: row.get(1)?,
-                recipients: row.get(2)?,
-                ..Default::default()
-            };
-            if scope.matches(&candidate, recipient) {
-                let id: i64 = row.get(0)?;
-                page.push(statement.query_row([id], messages::decode)?);
-            }
-        }
-        drop(rows);
-        for message in &mut page {
+        let decode_page_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<Message> {
+            let mut message = messages::decode(row)?;
             message.inline_media_loaded = false;
-            message.prepare_display();
+            let has_body_row: bool = row.get(29)?;
+            if has_body_row {
+                if message.tickets.is_empty() {
+                    message.tickets = messages::json_vec(row, 31)?;
+                }
+                if message.body_loaded {
+                    if message.parcels.is_empty() {
+                        message.parcels = messages::json_vec(row, 32)?;
+                    }
+                    if message.receipts.is_empty() {
+                        message.receipts = messages::json_vec(row, 33)?;
+                    }
+                    if !message.calendar_events.is_empty() || message.body_html.contains("Event") {
+                        let html = crate::models::html::Html::new(&message.body_html);
+                        message.calendar_events =
+                            crate::models::calendar::events_in(&message, &html);
+                    }
+                }
+                let html_text = row.get_ref(30)?.as_str()?;
+                if message.body_loaded
+                    || !message.body_text.is_empty()
+                    || !message.body_html.is_empty()
+                {
+                    message.list_preview = Some(
+                        if !message.is_draft
+                            && !message.calendar_events.is_empty()
+                            && message
+                                .calendar_events
+                                .iter()
+                                .all(|event| event.method.as_deref() == Some("REPLY"))
+                        {
+                            String::new()
+                        } else if !message.body_html.is_empty() {
+                            crate::components::preview::short_text(html_text)
+                        } else {
+                            crate::components::preview::short_text(&message.body_text)
+                        },
+                    );
+                }
+                message.remote_media = Some(crate::components::html::has_remote_media(&message));
+                message.display_prepared = true;
+            } else {
+                message.prepare_display();
+            }
+            Ok(message)
+        };
+        let mut page = Vec::new();
+        if !scope.outgoing && scope.own.is_empty() {
+            let mut statement = self.0.prepare_cached(concat!(
+                "SELECT ",
+                messages::columns!(),
+                ", coalesce(b.body_text, ''), coalesce(b.body_html, ''), '[]', \
+                 b.id IS NOT NULL, coalesce(b.html_text, ''), coalesce(b.html_tickets, '[]'), \
+                 coalesce(i.parcel_data, '[]'), coalesce(i.receipt_data, '[]') \
+                 FROM rust_headers h \
+                 LEFT JOIN rust_bodies b ON b.id=h.id \
+                 LEFT JOIN rust_message_items i ON i.header_id=h.id \
+                 WHERE h.account_id=?1 AND h.folder=?2 AND h.sender_key=?3 \
+                 AND (h.timestamp, h.uid) < (?4, ?5) \
+                 ORDER BY h.timestamp DESC, h.uid DESC LIMIT ?6"
+            ))?;
+            page = statement
+                .query_map(
+                    params![account, folder, recipient, timestamp, uid, limit as i64],
+                    decode_page_row,
+                )?
+                .collect::<rusqlite::Result<_>>()?;
+        } else if !scope.outgoing {
+            let mut keys: Vec<&str> = Vec::with_capacity(scope.own.len() + 1);
+            keys.push(recipient);
+            for own in &scope.own {
+                if own != recipient {
+                    keys.push(own.as_str());
+                }
+            }
+            let mut candidates = self.0.prepare_cached(
+                "SELECT id, sender_key, recipients FROM rust_headers
+                 WHERE account_id=?1 AND folder=?2
+                 AND sender_key IN (SELECT value FROM json_each(?5))
+                 AND (timestamp, uid) < (?3, ?4)
+                 ORDER BY timestamp DESC, uid DESC",
+            )?;
+            let mut rows = candidates.query(params![
+                account,
+                folder,
+                timestamp,
+                uid,
+                serde_json::to_string(&keys)?
+            ])?;
+            let mut statement = self.0.prepare_cached(concat!(
+                "SELECT ",
+                messages::columns!(),
+                ", coalesce(b.body_text, ''), coalesce(b.body_html, ''), '[]', \
+                 b.id IS NOT NULL, coalesce(b.html_text, ''), coalesce(b.html_tickets, '[]'), \
+                 coalesce(i.parcel_data, '[]'), coalesce(i.receipt_data, '[]') \
+                 FROM rust_headers h \
+                 LEFT JOIN rust_bodies b ON b.id=h.id \
+                 LEFT JOIN rust_message_items i ON i.header_id=h.id \
+                 WHERE h.id=?1"
+            ))?;
+            while page.len() < limit
+                && let Some(row) = rows.next()?
+            {
+                let sender_key = row.get_ref(1)?.as_str()?;
+                let matched = if scope.own.contains(sender_key) {
+                    crate::models::senders::has_recipient(row.get_ref(2)?.as_str()?, recipient)
+                } else {
+                    sender_key == recipient
+                };
+                if matched {
+                    let id: i64 = row.get(0)?;
+                    page.push(statement.query_row([id], decode_page_row)?);
+                }
+            }
+        } else {
+            let mut candidates = self.0.prepare_cached(
+                "SELECT id, recipients FROM rust_headers
+                 WHERE account_id=?1 AND folder=?2
+                 AND (timestamp, uid) < (?3, ?4)
+                 ORDER BY timestamp DESC, uid DESC",
+            )?;
+            let mut rows = candidates.query(params![account, folder, timestamp, uid])?;
+            let mut statement = self.0.prepare_cached(concat!(
+                "SELECT ",
+                messages::columns!(),
+                ", coalesce(b.body_text, ''), coalesce(b.body_html, ''), '[]', \
+                 b.id IS NOT NULL, coalesce(b.html_text, ''), coalesce(b.html_tickets, '[]'), \
+                 coalesce(i.parcel_data, '[]'), coalesce(i.receipt_data, '[]') \
+                 FROM rust_headers h \
+                 LEFT JOIN rust_bodies b ON b.id=h.id \
+                 LEFT JOIN rust_message_items i ON i.header_id=h.id \
+                 WHERE h.id=?1"
+            ))?;
+            while page.len() < limit
+                && let Some(row) = rows.next()?
+            {
+                if crate::models::senders::has_recipient(row.get_ref(1)?.as_str()?, recipient) {
+                    let id: i64 = row.get(0)?;
+                    page.push(statement.query_row([id], decode_page_row)?);
+                }
+            }
         }
         Ok(page)
     }
@@ -138,7 +244,7 @@ impl Storage {
         before: Option<(i64, u32)>,
         limit: usize,
     ) -> Result<Vec<Message>> {
-        let mut statement = self.0.prepare(concat!(
+        let mut statement = self.0.prepare_cached(concat!(
             messages::select!("'', '', coalesce(b.inline_media, '[]')"),
             " WHERE h.account_id=?1 AND h.folder=?2 AND NOT h.body_loaded
              AND (?3 IS NULL OR (h.timestamp, h.uid) < (?3, ?4))
@@ -322,22 +428,59 @@ impl Storage {
         validity: Option<u32>,
         fetched: &Message,
     ) -> Result<Option<Message>> {
-        self.write(|transaction| {
+        let cached_mailbox = self
+            .2
+            .borrow()
+            .get(&(account.to_owned(), folder.to_owned()))
+            .copied();
+        let (result, discovered) = self.write(|transaction| {
             if Self::folder_validity(transaction, account, folder)? != validity {
-                return Ok(None);
+                return Ok((None, None));
             }
-            let Some(mut message) = Self::cached(transaction, account, folder, fetched.uid)? else {
-                return Ok(None);
+            let Some(mailbox) = (match cached_mailbox {
+                Some(mailbox) => Some(mailbox),
+                None => Mailbox::find(transaction, account, folder)?,
+            }) else {
+                return Ok((None, None));
+            };
+            let id = mailbox.id(fetched.uid);
+            let Some(mut message) = (if fetched.inline_media_loaded {
+                transaction
+                    .prepare_cached(concat!(
+                        "SELECT ",
+                        messages::columns!(),
+                        ", '', '', '[]' FROM rust_headers WHERE id=?1"
+                    ))?
+                    .query_row([id], messages::decode)
+                    .optional()?
+            } else {
+                transaction
+                    .prepare_cached(concat!(
+                        messages::select!("'', '', coalesce(b.inline_media, '[]')"),
+                        " WHERE h.id=?1"
+                    ))?
+                    .query_row([id], messages::decode)
+                    .optional()?
+            }) else {
+                return Ok((None, Some(mailbox)));
             };
             if !normalize_message_id(&message.message_id).is_empty()
                 && !(message.is_draft && fetched.message_id.is_empty())
                 && normalize_message_id(&message.message_id)
                     != normalize_message_id(&fetched.message_id)
             {
-                return Ok(None);
+                return Ok((None, Some(mailbox)));
             }
-            if message.is_draft && message.message_id.is_empty() {
+            let had_body = message.body_loaded;
+            let mut reindex_conversation = false;
+            if message.is_draft && message.message_id.is_empty() && !fetched.message_id.is_empty() {
                 message.message_id = fetched.message_id.clone();
+                reindex_conversation = true;
+            }
+            if message.in_reply_to != fetched.in_reply_to
+                || message.references != fetched.references
+            {
+                reindex_conversation = true;
             }
             message.uid_validity = validity;
             message.reply_to = fetched.reply_to.clone();
@@ -357,10 +500,24 @@ impl Storage {
             message.calendar_events = fetched.calendar_events.clone();
             message.tickets = fetched.tickets.clone();
             message.body_loaded = fetched.body_loaded;
-            let mailbox = Mailbox::ensure(transaction, account, folder)?;
-            messages::store_fetched(transaction, mailbox.id(message.uid), &message)?;
-            Ok(Some(message))
-        })
+            messages::store_fetched(
+                transaction,
+                id,
+                account,
+                &message,
+                reindex_conversation,
+                had_body,
+            )?;
+            Ok((Some(message), Some(mailbox)))
+        })?;
+        if cached_mailbox.is_none()
+            && let Some(mailbox) = discovered
+        {
+            self.2
+                .borrow_mut()
+                .insert((account.to_owned(), folder.to_owned()), mailbox);
+        }
+        Ok(result)
     }
 
     pub fn store_unsubscribe(

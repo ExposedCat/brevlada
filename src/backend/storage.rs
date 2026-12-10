@@ -2,7 +2,13 @@ use crate::models::Message;
 use anyhow::{Context, Result};
 use messages::Mailbox;
 use rusqlite::{Connection, Transaction, TransactionBehavior, params};
-use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 #[path = "storage_access.rs"]
 mod access;
@@ -46,17 +52,24 @@ mod subscriptions;
 #[path = "sync_storage.rs"]
 mod sync;
 
-pub struct Storage(Connection, Arc<access::Access>);
+pub struct Storage(
+    Connection,
+    Arc<access::Access>,
+    RefCell<HashMap<(String, String), Mailbox>>,
+);
 
 impl Storage {
     pub fn open_read_only(path: &Path) -> Result<Self> {
-        // Opening for writing first migrates an older cache and waits for an
-        // initialization already in progress before using its schema.
-        let access = Self::open(path)?.1;
+        let access = access::Access::for_path(path)?;
+        if !access.lock()?.initialized {
+            // Opening for writing first migrates an older cache and waits for an
+            // initialization already in progress before using its schema.
+            Self::open(path)?;
+        }
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        connection.busy_timeout(Duration::from_secs(5))?;
-        Ok(Self(connection, access))
+        Self::configure_read_only(&connection)?;
+        Ok(Self(connection, access, RefCell::default()))
     }
 
     pub fn open(path: &Path) -> Result<Self> {
@@ -73,15 +86,28 @@ impl Storage {
             Ok(storage)
         } else {
             Self::configure(&connection)?;
-            Ok(Self(connection, access.clone()))
+            Ok(Self(connection, access.clone(), RefCell::default()))
         }
     }
 
-    fn configure(connection: &Connection) -> Result<()> {
+    fn configure_read_only(connection: &Connection) -> Result<()> {
         connection.busy_timeout(Duration::from_secs(5))?;
+        connection.execute_batch(
+            "PRAGMA temp_store=MEMORY;
+             PRAGMA cache_size=-16384;
+             PRAGMA mmap_size=268435456;",
+        )?;
+        Ok(())
+    }
+
+    fn configure(connection: &Connection) -> Result<()> {
+        Self::configure_read_only(connection)?;
         // With WAL, a crash can only lose the latest commits, which the next
         // sync restores, so commits need not wait for the disk.
-        connection.pragma_update(None, "synchronous", "NORMAL")?;
+        connection.execute_batch(
+            "PRAGMA synchronous=NORMAL;
+             PRAGMA journal_size_limit=67108864;",
+        )?;
         Ok(())
     }
 
@@ -112,7 +138,28 @@ impl Storage {
             )?;
         }
         transaction.commit()?;
-        Ok(Self(connection, access::Access::initialized()))
+        Ok(Self(
+            connection,
+            access::Access::initialized(),
+            RefCell::default(),
+        ))
+    }
+
+    fn mailbox(&self, account: &str, folder: &str) -> Result<Option<Mailbox>> {
+        if let Some(&mailbox) = self
+            .2
+            .borrow()
+            .get(&(account.to_owned(), folder.to_owned()))
+        {
+            return Ok(Some(mailbox));
+        }
+        let Some(mailbox) = Mailbox::find(&self.0, account, folder)? else {
+            return Ok(None);
+        };
+        self.2
+            .borrow_mut()
+            .insert((account.to_owned(), folder.to_owned()), mailbox);
+        Ok(Some(mailbox))
     }
 
     /// Runs `work` in one immediate transaction while holding the write gate.
@@ -125,7 +172,15 @@ impl Storage {
     }
 
     pub fn message(&self, account: &str, folder: &str, uid: u32) -> Result<Option<Message>> {
-        Self::cached(&self.0, account, folder, uid)
+        use rusqlite::OptionalExtension;
+        let Some(mailbox) = self.mailbox(account, folder)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .0
+            .prepare_cached(concat!(messages::select!(), " WHERE h.id=?1"))?
+            .query_row([mailbox.id(uid)], messages::decode)
+            .optional()?)
     }
 
     fn cached(
@@ -243,16 +298,16 @@ impl Storage {
     }
 
     pub fn folders(&self, account: &str) -> Result<Vec<String>> {
-        let mut stmt = self
-            .0
-            .prepare("SELECT folder FROM rust_folders WHERE account_id=?1 ORDER BY folder")?;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT folder FROM rust_folders WHERE account_id=?1 ORDER BY folder",
+        )?;
         Ok(stmt
             .query_map([account], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn unread(&self, account: &str) -> Result<Vec<(String, bool)>> {
-        let mut statement = self.0.prepare(
+        let mut statement = self.0.prepare_cached(
             "SELECT folder, unread FROM rust_unread WHERE account_id=?1
              UNION ALL
              SELECT folder, MAX(NOT is_read) FROM rust_headers
@@ -267,10 +322,9 @@ impl Storage {
 
     pub fn store_unread(&self, account: &str, folder: &str, unread: bool) -> Result<()> {
         let _write = self.1.lock()?;
-        self.0.execute(
-            "INSERT OR REPLACE INTO rust_unread VALUES (?1,?2,?3)",
-            params![account, folder, unread],
-        )?;
+        self.0
+            .prepare_cached("INSERT OR REPLACE INTO rust_unread VALUES (?1,?2,?3)")?
+            .execute(params![account, folder, unread])?;
         Ok(())
     }
 
@@ -369,7 +423,7 @@ impl Storage {
                 message.flag_revision = revision;
                 let id = mailbox.id(message.uid);
                 if existing.contains(&message.uid) {
-                    messages::refresh(transaction, id, &message)?;
+                    messages::refresh(transaction, id, account, &message)?;
                 } else {
                     messages::put(transaction, id, account, Some(folder), &message)?;
                 }

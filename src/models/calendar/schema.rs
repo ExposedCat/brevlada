@@ -24,9 +24,11 @@ pub fn parse(html: &Html) -> Vec<Event> {
 pub(super) fn kind(value: &Value, name: &str) -> bool {
     match &value["@type"] {
         Value::String(value) => value.rsplit(['/', ':', '#']).next() == Some(name),
-        Value::Array(values) => values
-            .iter()
-            .any(|value| kind(&serde_json::json!({"@type":value}), name)),
+        Value::Array(values) => values.iter().any(|value| {
+            value
+                .as_str()
+                .is_some_and(|value| value.rsplit(['/', ':', '#']).next() == Some(name))
+        }),
         _ => false,
     }
 }

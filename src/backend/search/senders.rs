@@ -42,7 +42,12 @@ impl Entry {
         }
     }
 
-    fn rank(&self, request: &Request, query: &Pairs) -> Option<u8> {
+    fn rank(
+        &self,
+        request: &Request,
+        query: &Pairs,
+        finder: &memchr::memmem::Finder<'_>,
+    ) -> Option<u8> {
         if !request.filters.includes_date(self.message.timestamp) {
             return None;
         }
@@ -56,7 +61,7 @@ impl Entry {
                     .pairs
                     .get_or_init(|| Pairs::of((0..6).map(|index| self.field(index))))
                     .covers(query))
-                && self.field(index).contains(&request.query)
+                && finder.find(self.field(index).as_bytes()).is_some()
         })
     }
 
@@ -72,7 +77,10 @@ impl Entry {
                 &message.body_text,
                 &message.body_html,
             ][index];
-            if index == 6 && !raw.is_empty() {
+            if raw.is_empty() {
+                return String::new();
+            }
+            if index == 6 {
                 models::search::lowercase(&models::search::html_text(raw))
             } else {
                 models::search::lowercase(raw)
@@ -93,6 +101,7 @@ impl Entry {
 struct Progress<'a> {
     request: &'a Request,
     query: Pairs,
+    finder: memchr::memmem::Finder<'a>,
     worker: &'a Shared,
     output: &'a async_channel::Sender<Response>,
     groups: Vec<(Option<Location>, Vec<Rc<Entry>>, u8)>,
@@ -110,11 +119,34 @@ impl Progress<'_> {
         self.senders.clear();
     }
 
+    fn record(
+        &mut self,
+        key: &str,
+        recipient: Option<(String, String)>,
+        entry: &Rc<Entry>,
+        rank: u8,
+    ) {
+        let position = match self.senders.get(key) {
+            Some(&position) => position,
+            None => {
+                let position = self.groups.len();
+                self.senders.insert(key.to_owned(), position);
+                if let Some(recipient) = recipient {
+                    self.recipients.insert(position, recipient);
+                }
+                self.groups.push((self.location.clone(), Vec::new(), rank));
+                position
+            }
+        };
+        self.groups[position].1.push(entry.clone());
+        self.groups[position].2 = self.groups[position].2.min(rank);
+    }
+
     fn visit(&mut self, entry: &Rc<Entry>) -> bool {
         if !current(self.worker, self.request) {
             return false;
         }
-        let Some(rank) = entry.rank(self.request, &self.query) else {
+        let Some(rank) = entry.rank(self.request, &self.query, &self.finder) else {
             return true;
         };
         let outgoing = self
@@ -124,29 +156,16 @@ impl Progress<'_> {
                 models::senders::is_sent_folder(&location.folder)
                     || self.request.sent_folders.get(&location.account) == Some(&location.folder)
             });
-        let correspondents = if outgoing || self.request.own_addresses.contains(&entry.sender) {
-            models::senders::recipients(&entry.message)
+        if outgoing || self.request.own_addresses.contains(&entry.sender) {
+            for recipient in models::senders::recipients(&entry.message)
                 .into_iter()
                 .filter(|(_, email)| !self.request.own_addresses.contains(email))
-                .map(|recipient| (recipient.1.clone(), Some(recipient)))
-                .collect()
+            {
+                let key = recipient.1.clone();
+                self.record(&key, Some(recipient), entry, rank);
+            }
         } else {
-            vec![(entry.sender.clone(), None)]
-        };
-        for (key, recipient) in correspondents {
-            let position = match self.senders.get(&key) {
-                Some(&position) => position,
-                None => {
-                    self.senders.insert(key, self.groups.len());
-                    if let Some(recipient) = recipient {
-                        self.recipients.insert(self.groups.len(), recipient);
-                    }
-                    self.groups.push((self.location.clone(), Vec::new(), rank));
-                    self.groups.len() - 1
-                }
-            };
-            self.groups[position].1.push(entry.clone());
-            self.groups[position].2 = self.groups[position].2.min(rank);
+            self.record(&entry.sender, None, entry, rank);
         }
         if self
             .last_sent
@@ -236,6 +255,7 @@ impl Cache {
         let mut progress = Progress {
             request,
             query: Pairs::of([request.query.as_str()]),
+            finder: memchr::memmem::Finder::new(request.query.as_bytes()),
             worker,
             output,
             groups: Vec::new(),
@@ -500,6 +520,7 @@ mod tests {
         let mut progress = Progress {
             request: &request,
             query: Pairs::of(["pop"]),
+            finder: memchr::memmem::Finder::new(b"pop"),
             worker: &worker,
             output: &output,
             groups: vec![
@@ -590,8 +611,15 @@ mod tests {
             body_html: "<style>hidden</style><p>Visible &amp; searchable</p>".into(),
             ..Default::default()
         });
-        let matches =
-            |request: &Request| entry.rank(request, &Pairs::of([&*request.query])).is_some();
+        let matches = |request: &Request| {
+            entry
+                .rank(
+                    request,
+                    &Pairs::of([&*request.query]),
+                    &memchr::memmem::Finder::new(request.query.as_bytes()),
+                )
+                .is_some()
+        };
         let mut request = Request::new(false, "delivery".into(), None, None, Arc::default());
         assert!(matches(&request));
         assert!(entry.fields[6].get().is_none());

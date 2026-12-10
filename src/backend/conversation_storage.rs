@@ -39,15 +39,6 @@ pub(super) fn index(
     Ok(())
 }
 
-pub(super) fn reindex(connection: &Connection, id: i64, message: &Message) -> Result<()> {
-    let account: String = connection.query_row(
-        "SELECT account_id FROM rust_headers WHERE id=?1",
-        [id],
-        |row| row.get(0),
-    )?;
-    index(connection, id, &account, message)
-}
-
 pub(super) fn migrate(transaction: &Transaction<'_>) -> Result<()> {
     let indexed: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM rust_metadata WHERE key='conversation_keys')",
@@ -382,7 +373,7 @@ mod tests {
         header.subject = "Changed".into();
         header.references = vec!["ancestor".into()];
         storage
-            .write(|transaction| messages::refresh(transaction, id, &header))
+            .write(|transaction| messages::refresh(transaction, id, "me@example.com", &header))
             .unwrap();
         let stored_keys = || {
             storage

@@ -365,6 +365,7 @@ fn search(
     request: &Request,
     current: impl Fn() -> bool,
 ) -> Option<Vec<(Option<Location>, Vec<Message>)>> {
+    let finder = memchr::memmem::Finder::new(request.query.as_bytes());
     let mut messages = Vec::new();
     for (position, message) in index.messages.iter().enumerate() {
         if !current() {
@@ -373,9 +374,11 @@ fn search(
         let sender = &index.senders[position];
         if (request.sender.as_ref() == Some(sender) || request.own.as_ref() == Some(sender))
             && request.filters.includes_date(message.timestamp)
-            && let Some(rank) = request
-                .filters
-                .rank_fields(&index.fields[position], &request.query)
+            && let Some(rank) = request.filters.rank(&request.query, |field| {
+                finder
+                    .find(index.fields[position][field].as_bytes())
+                    .is_some()
+            })
         {
             let mut message = message.clone();
             message.search_rank = rank;

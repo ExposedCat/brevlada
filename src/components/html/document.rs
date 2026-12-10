@@ -1,4 +1,5 @@
-use scraper::{Html, Selector};
+use ego_tree::iter::Edge;
+use scraper::{Html, Node};
 
 #[derive(Default)]
 pub(super) struct Document {
@@ -9,40 +10,64 @@ pub(super) struct Document {
 
 pub(super) fn parse(source: &str) -> Document {
     let html = Html::parse_document(source);
-    let mut document = Document {
-        styles: html
-            .select(&Selector::parse("head style").unwrap())
-            .map(|style| {
-                let mut result = String::new();
-                super::serialize(&mut result, *style, true);
-                result
-            })
-            .collect(),
-        ..Default::default()
-    };
-    if let Some(body) = html.select(&Selector::parse("body").unwrap()).next() {
-        for (name, value) in body.value().attrs() {
-            if matches!(
-                name,
-                "style"
-                    | "class"
-                    | "id"
-                    | "dir"
-                    | "lang"
-                    | "bgcolor"
-                    | "background"
-                    | "text"
-                    | "link"
-                    | "vlink"
-                    | "alink"
-            ) {
-                document.attributes.push_str(&format!(
-                    " {name}=\"{}\"",
-                    gtk::glib::markup_escape_text(value)
-                ));
+    let mut document = Document::default();
+    let mut head = None;
+    let mut body = None;
+    for child in html.root_element().children() {
+        if let Node::Element(element) = child.value() {
+            match element.name() {
+                "head" if head.is_none() => head = Some(child),
+                "body" if body.is_none() => body = Some(child),
+                _ => {}
             }
         }
-        super::serialize(&mut document.content, *body, false);
+    }
+    if let Some(head) = head {
+        for edge in head.traverse() {
+            if let Edge::Open(node) = edge
+                && let Node::Element(element) = node.value()
+                && element.name() == "style"
+            {
+                super::serialize(&mut document.styles, node, true);
+            }
+        }
+    }
+    if let Some(body) = body {
+        if let Node::Element(element) = body.value() {
+            for (name, value) in element.attrs() {
+                if matches!(
+                    name,
+                    "style"
+                        | "class"
+                        | "id"
+                        | "dir"
+                        | "lang"
+                        | "bgcolor"
+                        | "background"
+                        | "text"
+                        | "link"
+                        | "vlink"
+                        | "alink"
+                ) {
+                    document.attributes.push(' ');
+                    document.attributes.push_str(name);
+                    document.attributes.push_str("=\"");
+                    for ch in value.chars() {
+                        match ch {
+                            '&' => document.attributes.push_str("&amp;"),
+                            '<' => document.attributes.push_str("&lt;"),
+                            '>' => document.attributes.push_str("&gt;"),
+                            '"' => document.attributes.push_str("&quot;"),
+                            '\'' => document.attributes.push_str("&apos;"),
+                            _ => document.attributes.push(ch),
+                        }
+                    }
+                    document.attributes.push('"');
+                }
+            }
+        }
+        document.content.reserve(source.len());
+        super::serialize(&mut document.content, body, false);
     }
     document
 }

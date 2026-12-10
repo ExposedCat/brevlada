@@ -13,44 +13,50 @@ pub fn message(message: &Message, html: &Html) -> String {
     if message.body_html.is_empty() {
         short_text(&message.body_text)
     } else {
+        let is_block = |name: &str| {
+            matches!(
+                name,
+                "address"
+                    | "article"
+                    | "aside"
+                    | "blockquote"
+                    | "br"
+                    | "div"
+                    | "dl"
+                    | "dt"
+                    | "dd"
+                    | "footer"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "header"
+                    | "hr"
+                    | "li"
+                    | "main"
+                    | "ol"
+                    | "p"
+                    | "pre"
+                    | "section"
+                    | "table"
+                    | "td"
+                    | "th"
+                    | "tr"
+                    | "ul"
+            )
+        };
+        if let Some(preview) =
+            crate::models::html::streamed_visible_text(html.source, is_block, Some(160))
+        {
+            return preview;
+        }
         short_characters(
             text_chunks(
                 html.document().root_element(),
                 |name| matches!(name, "head" | "script" | "style" | "template"),
-                |name| {
-                    matches!(
-                        name,
-                        "address"
-                            | "article"
-                            | "aside"
-                            | "blockquote"
-                            | "br"
-                            | "div"
-                            | "dl"
-                            | "dt"
-                            | "dd"
-                            | "footer"
-                            | "h1"
-                            | "h2"
-                            | "h3"
-                            | "h4"
-                            | "h5"
-                            | "h6"
-                            | "header"
-                            | "hr"
-                            | "li"
-                            | "main"
-                            | "ol"
-                            | "p"
-                            | "pre"
-                            | "section"
-                            | "table"
-                            | "td"
-                            | "th"
-                            | "tr"
-                            | "ul"
-                    )
-                },
+                is_block,
             )
             .flat_map(str::chars),
         )

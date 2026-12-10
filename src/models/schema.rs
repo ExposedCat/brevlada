@@ -1,6 +1,5 @@
 use super::html::{self, HTML_NAMESPACE, Html};
 use lol_html::{Settings, element, text};
-use regex::Regex;
 use scraper::{ElementRef, Selector};
 use serde_json::{Map, Value};
 use std::{cell::RefCell, sync::LazyLock};
@@ -9,18 +8,32 @@ const JSON_LD: &str = "application/ld+json";
 
 /// Every JSON-LD script that holds valid JSON, in document order.
 pub fn json_ld(html: &Html<'_>) -> Vec<Value> {
-    streamed_json_ld(html.source).unwrap_or_else(|| {
-        static SCRIPTS: LazyLock<Selector> =
-            LazyLock::new(|| Selector::parse("script[type='application/ld+json']").unwrap());
-        html.fragment()
-            .select(&SCRIPTS)
-            .filter_map(|script| serde_json::from_str(&script.text().collect::<String>()).ok())
-            .collect()
+    json_ld_slice(html).to_vec()
+}
+
+pub fn json_ld_slice<'h>(html: &'h Html<'_>) -> &'h [Value] {
+    html.json_ld(|| {
+        streamed_json_ld(html.source).unwrap_or_else(|| {
+            static SCRIPTS: LazyLock<Selector> =
+                LazyLock::new(|| Selector::parse("script[type='application/ld+json']").unwrap());
+            html.fragment()
+                .select(&SCRIPTS)
+                .filter_map(|script| serde_json::from_str(&script.text().collect::<String>()).ok())
+                .collect()
+        })
     })
 }
 
 /// [`json_ld`] read without a tree, unless only html5ever's tree reads a script right.
 fn streamed_json_ld(source: &str) -> Option<Vec<Value>> {
+    if !html::contains_ascii_case_insensitive(source, b"ld+json")
+        && !(html::contains_ascii_case_insensitive(source, b"<script") && source.contains('&'))
+    {
+        return Some(Vec::new());
+    }
+    if let Some(values) = fast_json_ld(source) {
+        return Some(values);
+    }
     if !html::streamable(source) {
         return None;
     }
@@ -61,13 +74,94 @@ fn streamed_json_ld(source: &str) -> Option<Vec<Value>> {
     Some(values)
 }
 
+fn fast_json_ld(source: &str) -> Option<Vec<Value>> {
+    let bytes = source.as_bytes();
+    let mut values = Vec::new();
+    let mut pos = 0;
+    let mut name_buf = [0u8; 16];
+    while let Some(rel) = memchr::memchr(b'<', &bytes[pos..]) {
+        let lt = pos + rel;
+        if lt + 1 >= bytes.len() {
+            break;
+        }
+        let next = bytes[lt + 1];
+        if next == b'!' {
+            pos = html::skip_bang_tag(bytes, lt)?;
+            continue;
+        }
+        if next == b'?' {
+            return None;
+        }
+        if next == b'/' {
+            pos = lt + 2 + memchr::memchr(b'>', &bytes[lt + 2..])? + 1;
+            continue;
+        }
+        if !next.is_ascii_alphabetic() {
+            pos = lt + 1;
+            continue;
+        }
+        let (len, cursor) = html::read_tag_name(bytes, lt + 1, &mut name_buf)?;
+        if cursor < bytes.len()
+            && !matches!(
+                bytes[cursor],
+                b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c'
+            )
+        {
+            return None;
+        }
+        let name = std::str::from_utf8(&name_buf[..len]).ok()?;
+        match name {
+            "svg" | "math" | "select" | "template" | "frameset" | "xmp" | "iframe" | "noembed"
+            | "noframes" | "noscript" | "plaintext" | "textarea" | "title" => return None,
+            "script" => {
+                let mut seen_type = false;
+                let mut is_json_ld = false;
+                let (body_start, _) = html::scan_attributes(source, cursor, |attr, val| {
+                    if !seen_type && attr.eq_ignore_ascii_case(b"type") {
+                        seen_type = true;
+                        if let Some(value) = val {
+                            if value.contains('&') {
+                                return Err(());
+                            }
+                            is_json_ld = value.eq_ignore_ascii_case(JSON_LD);
+                        }
+                    }
+                    Ok(false)
+                })?;
+                let (body_end, close_end) =
+                    html::find_closing_rawtext_range(bytes, body_start, b"script")?;
+                if memchr::memmem::find(&bytes[body_start..body_end], b"<!--").is_some() {
+                    return None;
+                }
+                if is_json_ld {
+                    let body = &source[body_start..body_end];
+                    if memchr::memchr(0, body.as_bytes()).is_some() {
+                        if let Ok(value) = serde_json::from_str(&body.replace('\0', "\u{FFFD}")) {
+                            values.push(value);
+                        }
+                    } else if let Ok(value) = serde_json::from_str(body) {
+                        values.push(value);
+                    }
+                }
+                pos = close_end;
+            }
+            "style" => {
+                let (tag_end, _) = html::scan_tag_end(bytes, cursor)?;
+                pos = html::find_closing_rawtext_range(bytes, tag_end, b"style")?.1;
+            }
+            _ => {
+                pos = html::scan_tag_end(bytes, cursor)?.0;
+            }
+        }
+    }
+    Some(values)
+}
+
 /// Elements that start a typed microdata item, parsing only sources that can have any.
 pub fn scopes<'h>(html: &'h Html<'_>) -> impl Iterator<Item = ElementRef<'h>> {
-    static ITEMSCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new("(?i)itemscope").unwrap());
     static SCOPES: LazyLock<Selector> =
         LazyLock::new(|| Selector::parse("[itemscope][itemtype]").unwrap());
-    ITEMSCOPE
-        .is_match(html.source)
+    html::contains_ascii_case_insensitive(html.source, b"itemscope")
         .then(|| html.fragment().select(&SCOPES))
         .into_iter()
         .flatten()
@@ -89,7 +183,7 @@ pub fn items<'h>(
                     .is_some_and(|types| types.split_whitespace().any(&nested))
             })
     };
-    json_ld(html).into_iter().chain(
+    json_ld_slice(html).iter().cloned().chain(
         scopes(html)
             .filter(outer)
             .map(|element| microdata(&element)),

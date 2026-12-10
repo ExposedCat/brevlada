@@ -10,12 +10,19 @@ use std::path::PathBuf;
 pub fn start(path: PathBuf, queue: BodyQueue, events: async_channel::Sender<Event>) {
     std::thread::spawn(move || {
         let mut connections = Connections::default();
+        let mut storage = None;
         while let Some(request) = queue.pop() {
             if !queue.current(request.selection) {
                 continue;
             }
-            if let Err(error) = load(&path, &request, &queue, &events, &mut connections)
-                && queue.current(request.selection)
+            if let Err(error) = load_cached(
+                &path,
+                &mut storage,
+                &request,
+                &queue,
+                &events,
+                &mut connections,
+            ) && queue.current(request.selection)
             {
                 let event = if request.related {
                     Event::SentBody(
@@ -42,6 +49,27 @@ pub fn start(path: PathBuf, queue: BodyQueue, events: async_channel::Sender<Even
     });
 }
 
+fn load_cached(
+    path: &std::path::Path,
+    storage: &mut Option<Storage>,
+    request: &BodyRequest,
+    queue: &BodyQueue,
+    events: &async_channel::Sender<Event>,
+    connections: &mut Connections,
+) -> Result<()> {
+    if storage.is_none() {
+        *storage = Some(Storage::open(path)?);
+    }
+    load_with(
+        storage.as_mut().unwrap(),
+        request,
+        queue,
+        events,
+        connections,
+    )
+}
+
+#[cfg(test)]
 fn load(
     path: &std::path::Path,
     request: &BodyRequest,
@@ -50,6 +78,16 @@ fn load(
     connections: &mut Connections,
 ) -> Result<()> {
     let mut storage = Storage::open(path)?;
+    load_with(&mut storage, request, queue, events, connections)
+}
+
+fn load_with(
+    storage: &mut Storage,
+    request: &BodyRequest,
+    queue: &BodyQueue,
+    events: &async_channel::Sender<Event>,
+    connections: &mut Connections,
+) -> Result<()> {
     let validity = storage.validity(&request.account.email, &request.folder)?;
     let mut message = storage
         .message(&request.account.email, &request.folder, request.uid)?

@@ -3,6 +3,7 @@
 use crate::models::{Message, html::Html, search::html_text, senders, ticket};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, params, types::Type};
+use std::borrow::Cow;
 
 /// Header columns in the order `decode` reads them, followed in each query by
 /// the body text, body HTML and inline media.
@@ -110,6 +111,45 @@ pub(super) fn json<T: serde::de::DeserializeOwned>(
         .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, error.into()))
 }
 
+pub(super) fn json_vec<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Vec<T>> {
+    let raw = row.get_ref(index)?.as_str()?;
+    if raw == "[]" {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str(raw)
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, error.into()))
+}
+
+pub(super) fn json_opt<T: serde::de::DeserializeOwned>(
+    row: &Row<'_>,
+    index: usize,
+) -> rusqlite::Result<Option<T>> {
+    let raw = row.get_ref(index)?.as_str()?;
+    if raw == "null" {
+        return Ok(None);
+    }
+    serde_json::from_str(raw)
+        .map_err(|error| rusqlite::Error::FromSqlConversionFailure(index, Type::Text, error.into()))
+}
+
+fn to_json_vec<T: serde::Serialize>(values: &[T]) -> Result<Cow<'static, str>> {
+    if values.is_empty() {
+        Ok(Cow::Borrowed("[]"))
+    } else {
+        Ok(Cow::Owned(serde_json::to_string(values)?))
+    }
+}
+
+fn to_json_opt<T: serde::Serialize>(value: &Option<T>) -> Result<Cow<'static, str>> {
+    match value {
+        None => Ok(Cow::Borrowed("null")),
+        Some(value) => Ok(Cow::Owned(serde_json::to_string(value)?)),
+    }
+}
+
 /// List rows and search read the visible text of an HTML body after the plain
 /// text, unless the plain text already includes it.
 pub(super) fn append_html_text(text: &mut String, html_text: &str) {
@@ -132,24 +172,24 @@ pub(super) fn decode(row: &Row<'_>) -> rusqlite::Result<Message> {
         in_reply_to: row.get(8)?,
         date: row.get(9)?,
         timestamp: row.get(10)?,
-        references: json(row, 11)?,
+        references: json_vec(row, 11)?,
         is_read: row.get(12)?,
         read_revision: row.get(13)?,
         is_draft: row.get(14)?,
         is_flagged: row.get(15)?,
         is_spam: row.get(16)?,
         flag_revision: row.get(17)?,
-        attachments: json(row, 18)?,
-        attachment_details: json(row, 19)?,
+        attachments: json_vec(row, 18)?,
+        attachment_details: json_vec(row, 19)?,
         inline_media_loaded: row.get(20)?,
-        unsubscribe: json(row, 21)?,
-        parcels: json(row, 22)?,
-        calendar_events: json(row, 23)?,
-        tickets: json(row, 24)?,
+        unsubscribe: json_opt(row, 21)?,
+        parcels: json_vec(row, 22)?,
+        calendar_events: json_vec(row, 23)?,
+        tickets: json_vec(row, 24)?,
         body_loaded: row.get(25)?,
         body_text: row.get(26)?,
         body_html: row.get(27)?,
-        inline_media: json(row, 28)?,
+        inline_media: json_vec(row, 28)?,
         ..Default::default()
     })
 }
@@ -178,20 +218,20 @@ fn insert(
         message.in_reply_to,
         message.date,
         message.timestamp,
-        serde_json::to_string(&message.references)?,
+        to_json_vec(&message.references)?,
         message.is_read,
         message.read_revision,
         message.is_draft,
         message.is_flagged,
         message.is_spam,
         message.flag_revision,
-        serde_json::to_string(&message.attachments)?,
-        serde_json::to_string(&message.attachment_details)?,
+        to_json_vec(&message.attachments)?,
+        to_json_vec(&message.attachment_details)?,
         message.inline_media_loaded,
-        serde_json::to_string(&message.unsubscribe)?,
-        serde_json::to_string(&message.parcels)?,
-        serde_json::to_string(&message.calendar_events)?,
-        serde_json::to_string(&message.tickets)?,
+        to_json_opt(&message.unsubscribe)?,
+        to_json_vec(&message.parcels)?,
+        to_json_vec(&message.calendar_events)?,
+        to_json_vec(&message.tickets)?,
         message.body_loaded,
     ])? > 0;
     if inserted {
@@ -200,31 +240,37 @@ fn insert(
     Ok(inserted)
 }
 
-fn store_body(connection: &Connection, id: i64, message: &Message) -> Result<()> {
-    super::structured::store(connection, id, message)?;
+fn store_body(connection: &Connection, id: i64, message: &Message, may_exist: bool) -> Result<()> {
+    let html = Html::new(&message.body_html);
+    super::structured::store_in(connection, id, message, &html, may_exist)?;
     if message.body_text.is_empty()
         && message.body_html.is_empty()
         && message.inline_media.is_empty()
     {
-        connection
-            .prepare_cached("DELETE FROM rust_bodies WHERE id=?1")?
-            .execute([id])?;
+        if may_exist {
+            connection
+                .prepare_cached("DELETE FROM rust_bodies WHERE id=?1")?
+                .execute([id])?;
+        }
         return Ok(());
     }
-    let html_text = if message.body_html.is_empty() {
-        String::new()
+    let (html_text, html_tickets) = if message.body_html.is_empty() {
+        (String::new(), Cow::Borrowed("[]"))
     } else {
-        html_text(&message.body_html)
+        (
+            html_text(&message.body_html),
+            to_json_vec(&ticket::parse(&html))?,
+        )
     };
     connection
         .prepare_cached("INSERT OR REPLACE INTO rust_bodies VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?
         .execute(params![
             id,
-            serde_json::to_string(&ticket::parse(&Html::new(&message.body_html)))?,
+            html_tickets,
             message.body_text,
             html_text,
             message.body_html,
-            serde_json::to_string(&message.inline_media)?,
+            to_json_vec(&message.inline_media)?,
         ])?;
     Ok(())
 }
@@ -238,7 +284,7 @@ pub(super) fn put(
     message: &Message,
 ) -> Result<()> {
     insert(connection, insert!("REPLACE"), id, account, folder, message)?;
-    store_body(connection, id, message)
+    store_body(connection, id, message, true)
 }
 
 /// Stores a message unless a message with the same id is already cached.
@@ -250,12 +296,19 @@ pub(super) fn add(
     message: &Message,
 ) -> Result<()> {
     if insert(connection, insert!("IGNORE"), id, account, folder, message)? {
-        store_body(connection, id, message)?;
+        store_body(connection, id, message, false)?;
     }
     Ok(())
 }
 
-pub(super) fn store_fetched(connection: &Connection, id: i64, message: &Message) -> Result<()> {
+pub(super) fn store_fetched(
+    connection: &Connection,
+    id: i64,
+    account: &str,
+    message: &Message,
+    reindex_conversation: bool,
+    had_body: bool,
+) -> Result<()> {
     connection
         .prepare_cached(
             "UPDATE rust_headers SET uid_validity=?2, message_id=?3, reply_to=?4, cc=?5,
@@ -270,23 +323,30 @@ pub(super) fn store_fetched(connection: &Connection, id: i64, message: &Message)
             message.reply_to,
             message.cc,
             message.in_reply_to,
-            serde_json::to_string(&message.attachments)?,
-            serde_json::to_string(&message.attachment_details)?,
+            to_json_vec(&message.attachments)?,
+            to_json_vec(&message.attachment_details)?,
             message.inline_media_loaded,
-            serde_json::to_string(&message.unsubscribe)?,
-            serde_json::to_string(&message.parcels)?,
-            serde_json::to_string(&message.calendar_events)?,
-            serde_json::to_string(&message.tickets)?,
+            to_json_opt(&message.unsubscribe)?,
+            to_json_vec(&message.parcels)?,
+            to_json_vec(&message.calendar_events)?,
+            to_json_vec(&message.tickets)?,
             message.body_loaded,
-            serde_json::to_string(&message.references)?,
+            to_json_vec(&message.references)?,
         ])?;
-    super::conversation::reindex(connection, id, message)?;
-    store_body(connection, id, message)
+    if reindex_conversation {
+        super::conversation::index(connection, id, account, message)?;
+    }
+    store_body(connection, id, message, had_body)
 }
 
 /// Replaces the header fields a folder refresh reports, keeping the cached body,
 /// attachments and the cards derived from them.
-pub(super) fn refresh(connection: &Connection, id: i64, message: &Message) -> Result<()> {
+pub(super) fn refresh(
+    connection: &Connection,
+    id: i64,
+    account: &str,
+    message: &Message,
+) -> Result<()> {
     connection
         .prepare_cached(
             "UPDATE rust_headers SET sender_key=?2, uid_validity=?3, message_id=?4, subject=?5,
@@ -307,15 +367,15 @@ pub(super) fn refresh(connection: &Connection, id: i64, message: &Message) -> Re
             message.in_reply_to,
             message.date,
             message.timestamp,
-            serde_json::to_string(&message.references)?,
+            to_json_vec(&message.references)?,
             message.is_read,
             message.read_revision,
             message.is_draft,
             message.is_flagged,
             message.is_spam,
             message.flag_revision,
-            serde_json::to_string(&message.unsubscribe)?,
+            to_json_opt(&message.unsubscribe)?,
         ])?;
-    super::conversation::reindex(connection, id, message)?;
+    super::conversation::index(connection, id, account, message)?;
     Ok(())
 }

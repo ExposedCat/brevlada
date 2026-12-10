@@ -42,13 +42,10 @@ pub fn date(message: &Message, with_time: bool) -> String {
 }
 
 pub fn subject(message: &Message) -> String {
-    static PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)^(?:(?:re|fw|fwd|aw|antw|回复|转发):\s*)+").unwrap()
-    });
-    let subject = PREFIX.replace_all(&message.subject, "").trim().to_owned();
+    let subject = crate::models::strip_reply_prefixes(&message.subject);
     if subject.is_empty() {
         "(No Subject)".into()
     } else {
-        subject
+        subject.to_owned()
     }
 }
