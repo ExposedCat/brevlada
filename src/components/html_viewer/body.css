@@ -62,8 +62,8 @@ pre {
 }
 
 .embedded-reply-content pre {
-    color: #666;
-    font-size: 13px;
+    color: #555;
+    font-size: 14px;
     margin: 0;
     white-space: pre-wrap;
     word-wrap: break-word;

@@ -16,7 +16,7 @@ pub const DASHBOARD_ROWS: usize = 3;
 pub const DASHBOARD_PAGE_SIZE: usize = 10;
 pub const SUBSCRIPTIONS_EMAIL_CHARS: i32 = 32;
 pub const DASHBOARD_SERIES_HEIGHT: i32 = 360;
-pub const DASHBOARD_SUBSCRIPTIONS_WIDTH: i32 = 300;
+pub const DASHBOARD_SUBSCRIPTIONS_WIDTH: i32 = 330;
 pub const CARD_COLUMN_WIDTH: i32 = 320;
 pub const SPACING: i32 = 12;
 pub const COMPOSE_HEIGHT: i32 = 200;
@@ -28,7 +28,8 @@ pub const SIDEBAR_HEADER_WIDTH: i32 = 350;
 pub const ROW_GAP: i32 = 5;
 pub const ROW_VERTICAL_GAP: i32 = 10;
 pub const ICON_GAP: i32 = 24;
-pub const INDENT: i32 = 45;
+pub const INDENT: i32 = 40;
+pub const SUBFOLDER_INDENT: i32 = 20;
 pub const SMALL_SPACING: i32 = 6;
 pub const STATE_ICON: i32 = 48;
 pub const AVATAR_SIZE: i32 = 32;
@@ -39,7 +40,7 @@ pub const ATTACHMENT_NAME_MIN_CHARS: i32 = 10;
 pub const ATTACHMENT_NAME_MAX_CHARS: i32 = 20;
 pub const ATTACHMENT_MAX_COLUMNS: u32 = 6;
 pub const SENDER_AVATAR_SIZE: i32 = 40;
-pub const ACCOUNT_AVATAR_SIZE: i32 = 24;
+pub const ACCOUNT_AVATAR_SIZE: i32 = 28;
 pub const AVATAR_PIXELS: u32 = 128;
 /// Brand icons are asked for larger than photos because some services hold a
 /// high-resolution icon and hand back the biggest they have.

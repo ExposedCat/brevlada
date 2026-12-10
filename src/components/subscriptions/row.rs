@@ -27,25 +27,26 @@ impl Row {
             .column_homogeneous(true)
             .column_spacing(theme::SPACING)
             .hexpand(true)
+            .css_classes(["subscriptions-row-grid"])
             .build();
-        let sender = super::super::horizontal("subscriptions-sender", theme::SPACING);
+        let sender = super::super::horizontal("subscriptions-sender", 14);
         let check = gtk::CheckButton::new();
         check.set_valign(gtk::Align::Center);
         let logo = super::super::column("subscriptions-logo");
         logo.set_valign(gtk::Align::Center);
-        let name = super::super::label("", "");
+        let name = super::super::label("", "heading");
         name.set_valign(gtk::Align::Center);
         name.set_halign(gtk::Align::Fill);
         sender.append(&check);
         sender.append(&logo);
         sender.append(&name);
         let identity = super::super::column("subscriptions-identity");
+        identity.set_spacing(2);
         identity.set_valign(gtk::Align::Center);
         let email = super::super::label("", "");
         email.set_max_width_chars(theme::SUBSCRIPTIONS_EMAIL_CHARS);
-        let account = super::super::label("", "caption");
+        let account = super::super::label("", "subscription-address");
         account.set_max_width_chars(theme::SUBSCRIPTIONS_EMAIL_CHARS);
-        account.add_css_class("dim-label");
         for label in [&email, &account] {
             label.set_halign(gtk::Align::Fill);
             label.set_xalign(0.5);
@@ -58,9 +59,11 @@ impl Row {
         count.set_valign(gtk::Align::Center);
         count.set_xalign(0.5);
         let unsubscribe = gtk::Button::with_label("Unsubscribe");
+        unsubscribe.add_css_class("pill");
+        unsubscribe.add_css_class("subscription-action");
         unsubscribe.set_valign(gtk::Align::Center);
-        unsubscribe.set_halign(gtk::Align::Center);
-        unsubscribe.set_hexpand(true);
+        unsubscribe.set_halign(gtk::Align::End);
+        unsubscribe.set_hexpand(false);
         grid.attach(&sender, 0, 0, 1, 1);
         grid.attach(&identity, 1, 0, 1, 1);
         grid.attach(&count, 2, 0, 1, 1);

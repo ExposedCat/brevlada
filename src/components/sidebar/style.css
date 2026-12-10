@@ -1,26 +1,92 @@
 .sidebar-wrapper {
     background-color: var(--sidebar-bg);
+    border-right: 1px solid alpha(@window_fg_color, 0.06);
 }
 
-.account-text,
+.sidebar-wrapper .sidebar {
+    background: transparent;
+    box-shadow: none;
+    border: none;
+}
+
+.navigation-list {
+    padding: 6px 8px;
+}
+
+.account-item {
+    margin-bottom: 6px;
+}
+
+.account-container {
+    padding: 2px 0;
+}
+
+.account-folders {
+    margin-top: 2px;
+}
+
+.account-button,
+.folder-button {
+    border-radius: 10px;
+    padding: 6px 8px;
+    transition: background-color 140ms ease;
+}
+
+.account-button:hover,
+.folder-button:hover {
+    background-color: var(--surface-hover);
+}
+
+.account-button:checked,
+.folder-button:checked {
+    background-color: alpha(@accent_color, 0.16);
+    color: @accent_color;
+}
+
+.account-button:checked .account-text,
+.folder-button:checked .folder-text {
+    font-weight: 600;
+}
+
+.account-expand,
+.account-sent {
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    opacity: 0.7;
+    border-radius: 9999px;
+}
+
+.account-expand:hover,
+.account-sent:hover {
+    opacity: 1;
+    background-color: var(--surface-hover);
+}
+
+.account-sent:checked {
+    opacity: 1;
+    background-color: alpha(@accent_color, 0.16);
+    color: @accent_color;
+}
+
+.account-text {
+    font-weight: 600;
+}
+
 .folder-text {
     font-weight: normal;
 }
 
 .account-text.unread,
 .folder-text.unread {
-    font-weight: bold;
+    font-weight: 700;
 }
 
-.sidebar-header {
-    background-color: transparent;
+.sidebar-header,
+headerbar.sidebar-header {
+    background: transparent;
+    background-image: none;
     border: none;
     box-shadow: none;
     min-width: 0;
-}
-
-.sidebar-header headerbar {
-    background-color: transparent;
-    border: none;
-    box-shadow: none;
 }

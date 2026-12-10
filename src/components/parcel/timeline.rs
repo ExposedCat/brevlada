@@ -3,15 +3,28 @@ use crate::{models::parcel::Point, theme};
 
 pub(super) fn view(parcel: &Parcel) -> gtk::Box {
     let timeline = super::super::horizontal("parcel-timeline", theme::SMALL_SPACING);
-    for (index, point) in parcel.timeline().iter().enumerate() {
+    let points = parcel.timeline();
+    let current = points.iter().rposition(|point| point.confirmed);
+    for (index, point) in points.iter().enumerate() {
         if index > 0 {
             let line = gtk::Separator::new(gtk::Orientation::Horizontal);
             line.set_hexpand(true);
             line.set_valign(gtk::Align::Center);
             line.add_css_class("parcel-line");
+            if point.confirmed {
+                line.add_css_class("parcel-line-done");
+            }
             timeline.append(&line);
         }
-        timeline.append(&button(point));
+        let is_current = current == Some(index);
+        let icon = if is_current {
+            "truck-symbolic"
+        } else if point.confirmed {
+            "object-select-symbolic"
+        } else {
+            "radio-symbolic"
+        };
+        timeline.append(&button(point, icon, is_current));
     }
     timeline
 }
@@ -24,9 +37,10 @@ fn text(value: &str, class: &str) -> gtk::Label {
     text
 }
 
-fn button(point: &Point) -> gtk::Button {
+fn button(point: &Point, icon_name: &str, current: bool) -> gtk::Button {
     let content = super::super::horizontal("parcel-step-content", theme::SMALL_SPACING);
-    let icon = gtk::Image::from_icon_name("truck-symbolic");
+    let icon = gtk::Image::from_icon_name(icon_name);
+    icon.set_pixel_size(14);
     icon.set_valign(gtk::Align::Center);
     icon.add_css_class(if point.confirmed {
         "parcel-step-done"
@@ -48,6 +62,9 @@ fn button(point: &Point) -> gtk::Button {
         .valign(gtk::Align::Center)
         .css_classes(["flat", "parcel-step"])
         .build();
+    if current {
+        button.add_css_class("parcel-step-current");
+    }
     if !point.confirmed {
         button.add_css_class("parcel-step-inferred");
     }

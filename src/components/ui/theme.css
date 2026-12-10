@@ -7,9 +7,15 @@
   --spacing-xl: 36px;
 
   --sidebar-bg: @sidebar_bg_color;
-  --message-row-hover-bg: alpha(@window_fg_color, 0.06);
-  --message-row-selected-bg: alpha(@accent_color, 0.1);
-  --border-color: @borders;
+  --card-surface: alpha(@window_fg_color, 0.062);
+  --card-surface-strong: alpha(@window_fg_color, 0.085);
+  --card-rim: inset 0 1px 0 alpha(white, 0.06);
+  --card-ambient: 0 4px 16px alpha(@shade_color, 0.24), 0 1px 3px alpha(@shade_color, 0.16);
+  --surface-subtle: alpha(@window_fg_color, 0.055);
+  --surface-hover: alpha(@window_fg_color, 0.09);
+  --message-row-hover-bg: alpha(@window_fg_color, 0.055);
+  --message-row-selected-bg: alpha(@accent_color, 0.14);
+  --border-color: alpha(@window_fg_color, 0.06);
   --error-color: @error_color;
   --success-color: @success_color;
   --info-color: @accent_color;
@@ -17,6 +23,12 @@
   --theme-fg-color: @theme_fg_color;
   --theme-bg-color: @theme_bg_color;
   --headerbar-bg-color: @headerbar_bg_color;
-  --borders: @borders;
+  --borders: alpha(@window_fg_color, 0.08);
   --card-shadow: @shade_color;
+
+  --parcel-accent: #f59e0b;
+  --event-accent: @accent_color;
+  --ticket-accent: #2ec27e;
+  --receipt-accent: #c061cb;
+  --subscription-accent: #f472b6;
 }

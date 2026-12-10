@@ -145,7 +145,7 @@ pub fn with_actions(parcel: &Parcel, timestamp: i64) -> (gtk::Box, gtk::FlowBox)
         if parcel.item.is_none() {
             card.append(&super::card_title("truck-symbolic", &arrival));
         } else {
-            card.append(&label(&arrival, "dim-label"));
+            card.append(&label(&arrival, "parcel-arrival"));
         }
     }
     if card.first_child().is_none() {
@@ -173,6 +173,7 @@ pub fn with_actions(parcel: &Parcel, timestamp: i64) -> (gtk::Box, gtk::FlowBox)
         && (url.starts_with("https://") || url.starts_with("http://"))
     {
         let track = super::action_button("web-browser-symbolic", "Track Package");
+        track.add_css_class("card-primary-action");
         let url = url.clone();
         track.connect_clicked(move |_| super::links::open(&url));
         super::append_action(&actions, &track);
@@ -187,8 +188,8 @@ pub fn with_actions(parcel: &Parcel, timestamp: i64) -> (gtk::Box, gtk::FlowBox)
     if parcel.order_url.is_none()
         && let Some(number) = order_number
     {
-        let copy = gtk::Button::with_label(&format!("Order {number}"));
-        copy.add_css_class("flat");
+        let copy = super::action_button("edit-copy-symbolic", &format!("Order {number}"));
+        copy.add_css_class("card-secondary-action");
         copy.set_tooltip_text(Some("Copy order number"));
         copy.connect_clicked(move |button| button.clipboard().set_text(&number));
         super::append_action(&actions, &copy);

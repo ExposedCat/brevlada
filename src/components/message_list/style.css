@@ -1,5 +1,5 @@
 .message-list-wrapper {
-    border-right: 1px solid var(--border-color);
+    border-right: 1px solid alpha(@window_fg_color, 0.06);
 }
 
 .message-list-header {
@@ -51,9 +51,10 @@ toolbarview > * {
 }
 
 .message-row {
-    padding: 8px 12px;
+    padding: 10px 14px;
     border-bottom: 1px solid var(--border-color);
     background: transparent;
+    transition: background-color 120ms ease;
 }
 
 .message-row-with-icon {
@@ -61,14 +62,15 @@ toolbarview > * {
 }
 
 scrolledwindow.message-list-surface {
-    background-color: var(--sidebar-bg);
-    border: 1px solid alpha(@borders, 0.5);
-    border-radius: 12px;
+    background-color: var(--card-surface);
+    border: none;
+    border-radius: 14px;
+    box-shadow: var(--card-rim), 0 8px 24px alpha(var(--card-shadow), 0.24);
 }
 
 listview.message-list-view {
     background-color: transparent;
-    border-radius: 12px;
+    border-radius: 14px;
 }
 
 listview.message-list-view row,
@@ -95,11 +97,11 @@ listview.message-list-view row:focus:focus-visible {
 }
 
 button.message-list-more {
-    background-color: var(--sidebar-bg);
-    border: 1px solid alpha(@borders, 0.5);
+    background-color: var(--card-surface);
+    border: none;
     border-radius: 9999px;
-    box-shadow: 0 2px 6px alpha(@shade_color, 0.15);
-    padding: 4px 12px;
+    box-shadow: 0 2px 8px alpha(@shade_color, 0.25);
+    padding: 4px 14px;
 }
 
 .message-row-sender {
@@ -113,7 +115,7 @@ button.message-list-more {
 
 .message-row-subject {
     color: var(--color-text);
-    opacity: 0.8;
+    opacity: 0.88;
 }
 
 .message-row-subject-unread {
@@ -155,7 +157,7 @@ button.message-list-more {
 
 .message-row-date {
     color: var(--theme-fg-color);
-    opacity: 0.5;
+    opacity: 0.7;
 }
 
 .message-row-content {

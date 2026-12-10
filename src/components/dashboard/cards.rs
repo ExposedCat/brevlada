@@ -45,7 +45,8 @@ impl Tile {
         };
         widget.add_css_class("dashboard-card");
         widget.set_hexpand(true);
-        let unsubscribe = matches!(entry.content, Content::Subscription).then(|| {
+        let is_subscription = matches!(entry.content, Content::Subscription);
+        let unsubscribe = is_subscription.then(|| {
             let button = super::super::action_button(
                 "list-remove-symbolic",
                 if pending {
@@ -54,17 +55,42 @@ impl Tile {
                     "Unsubscribe"
                 },
             );
+            button.add_css_class("subscription-action");
             button.set_sensitive(!pending);
-            super::super::append_action(&actions, &button);
             button
         });
-        let open = super::super::action_button("mail-unread-symbolic", "Open email");
-        if show_accounts {
-            open.set_tooltip_text(Some(&entry.source.account));
+        let open = if is_subscription {
+            let open = super::super::action_button("mail-unread-symbolic", "Open");
+            open.add_css_class("card-secondary-action");
+            if show_accounts {
+                open.set_tooltip_text(Some(&format!("Open email ({})", entry.source.account)));
+            } else {
+                open.set_tooltip_text(Some("Open email"));
+            }
+            open
+        } else {
+            let open = super::super::action_button("mail-unread-symbolic", "Open email");
+            open.add_css_class("card-secondary-action");
+            if show_accounts {
+                open.set_tooltip_text(Some(&entry.source.account));
+            }
+            super::super::append_action(&actions, &open);
+            open
+        };
+        if is_subscription {
+            widget.remove(&actions);
+            let footer = horizontal("subscription-footer", theme::SMALL_SPACING);
+            if let Some(button) = &unsubscribe {
+                footer.append(button);
+            }
+            let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            spacer.set_hexpand(true);
+            footer.append(&spacer);
+            footer.append(&open);
+            widget.append(&footer);
         }
-        super::super::append_action(&actions, &open);
         let dismiss = button("window-close-symbolic", "Dismiss from dashboard");
-        dismiss.set_valign(gtk::Align::Start);
+        dismiss.set_valign(gtk::Align::Center);
         let header = horizontal("dashboard-card-header", theme::SMALL_SPACING);
         if let Some(first) = widget.first_child() {
             widget.remove(&first);

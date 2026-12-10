@@ -78,7 +78,7 @@ fn append(
             .child(&content)
             .hexpand(true)
             .css_classes(["flat", "folder-button"])
-            .margin_start(theme::INDENT * depth)
+            .margin_start(theme::INDENT + theme::SUBFOLDER_INDENT * (depth - 1))
             .build();
         row.append(&button);
         let children = column("folder-children");

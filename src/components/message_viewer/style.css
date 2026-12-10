@@ -27,23 +27,52 @@
 }
 
 .message-row-widget {
-    border-radius: var(--spacing-md);
-    background: var(--headerbar-bg-color);
-    border: 1px solid var(--borders);
+    border-radius: 14px;
+    background-color: var(--card-surface);
+    border: none;
     margin: 0 0 var(--spacing-sm);
-    box-shadow: 0 2px 4px var(--card-shadow);
+    box-shadow: var(--card-rim), var(--card-ambient);
 }
 
 .parcel-card,
 .calendar-card,
 .ticket-card,
-.receipt-card,
-.subscription-card {
-    border-radius: var(--spacing-md);
-    background: var(--headerbar-bg-color);
-    border: 1px solid var(--borders);
-    padding: var(--spacing-md);
+.receipt-card {
+    border-radius: 14px;
+    background-color: var(--card-surface);
+    border: none;
+    padding: 16px 18px;
     margin-bottom: var(--spacing-sm);
+    box-shadow: var(--card-rim), var(--card-ambient);
+}
+
+.parcel-card {
+    background-image: linear-gradient(135deg, alpha(var(--parcel-accent), 0.12) 0%, alpha(var(--parcel-accent), 0.03) 32%, transparent 56%);
+}
+
+.calendar-card {
+    background-image: linear-gradient(135deg, alpha(var(--event-accent), 0.12) 0%, alpha(var(--event-accent), 0.03) 32%, transparent 56%);
+}
+
+.ticket-card {
+    background-image: linear-gradient(135deg, alpha(var(--ticket-accent), 0.12) 0%, alpha(var(--ticket-accent), 0.03) 32%, transparent 56%);
+}
+
+.receipt-card {
+    background-image: linear-gradient(135deg, alpha(var(--receipt-accent), 0.12) 0%, alpha(var(--receipt-accent), 0.03) 32%, transparent 56%);
+}
+
+.subscription-card {
+    border-radius: 0;
+    background: transparent;
+    border: none;
+    padding: 14px 16px;
+    margin-bottom: 0;
+    transition: background-color 140ms ease;
+}
+
+.subscription-card:hover {
+    background: var(--surface-subtle);
 }
 
 .calendar-event > .calendar-card {
@@ -57,20 +86,22 @@
 
 .calendar-branch-top {
     min-height: 18px;
-    min-width: 1px;
-    background: var(--borders);
+    min-width: 2px;
+    border-radius: 2px;
+    background: alpha(var(--event-accent), 0.35);
 }
 
 .calendar-branch-stem {
-    min-width: 1px;
-    background: var(--borders);
+    min-width: 2px;
+    background: alpha(var(--event-accent), 0.35);
 }
 
 .calendar-branch-twig {
     margin-top: 18px;
     min-width: var(--spacing-md);
-    min-height: 1px;
-    background: var(--borders);
+    min-height: 2px;
+    border-radius: 2px;
+    background: alpha(var(--event-accent), 0.35);
 }
 
 .calendar-participant-header {
@@ -78,33 +109,49 @@
 }
 
 .parcel-timeline {
-    margin-top: var(--spacing-sm);
-    margin-bottom: var(--spacing-sm);
+    margin-top: var(--spacing-xs);
+    margin-bottom: var(--spacing-xs);
+    padding: 8px 12px;
+    border-radius: 12px;
+    background: var(--surface-subtle);
 }
 
 .parcel-step {
     min-width: 0;
+    padding: 4px 6px;
+    border-radius: 8px;
 }
 
 .parcel-step-name {
-    font-size: 0.85em;
+    font-size: 1em;
+    font-weight: 500;
+}
+
+.parcel-step-current .parcel-step-name {
+    font-weight: 700;
 }
 
 .parcel-step-inferred {
-    color: alpha(var(--color-text), 0.65);
+    color: alpha(var(--color-text), 0.7);
 }
 
 .parcel-step-done {
-    color: var(--info-color);
+    color: var(--parcel-accent);
 }
 
 .parcel-step-pending {
-    color: alpha(var(--color-text), 0.65);
+    color: alpha(var(--color-text), 0.42);
 }
 
 .parcel-line {
     min-width: 0;
     min-height: 2px;
+    border-radius: 2px;
+    background: alpha(var(--color-text), 0.14);
+}
+
+.parcel-line-done {
+    background: alpha(var(--parcel-accent), 0.55);
 }
 
 .compose-card {

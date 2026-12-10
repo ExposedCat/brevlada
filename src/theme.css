@@ -1,12 +1,175 @@
 .message-expand { margin: 6px 0 6px 12px; }
 .dashboard { background: @window_bg_color; }
 .dashboard-header { background: transparent; box-shadow: none; }
+.dashboard-filters {
+    background: var(--card-surface-strong);
+    border-radius: 9999px;
+    padding: 3px 8px;
+    box-shadow: var(--card-rim), 0 6px 20px alpha(var(--card-shadow), 0.28);
+}
+.dashboard-filters menubutton > button {
+    border-radius: 9999px;
+    padding: 4px 10px;
+}
 .date-range-popover { margin: var(--spacing-md); }
 .dashboard-type-options { margin: var(--spacing-md); }
-.dashboard-content { margin: var(--spacing-lg); }
+.dashboard-content { margin: 18px 24px; }
 .dashboard-card { margin-bottom: 0; }
 .dashboard-series { margin: var(--spacing-md); }
-.card-title > image { -gtk-icon-size: 1em; margin-top: 0.1em; }
+.dashboard-section-heading {
+    margin-bottom: 6px;
+}
+.dashboard-section-dot {
+    min-width: 8px;
+    min-height: 8px;
+    border-radius: 9999px;
+    background: var(--info-color);
+}
+.dashboard-section-subscriptions .dashboard-section-dot { background: var(--subscription-accent); }
+.dashboard-section-parcels .dashboard-section-dot { background: var(--parcel-accent); }
+.dashboard-section-events .dashboard-section-dot { background: var(--event-accent); }
+.dashboard-section-tickets .dashboard-section-dot { background: var(--ticket-accent); }
+.dashboard-section-receipts .dashboard-section-dot,
+.dashboard-section-orders .dashboard-section-dot { background: var(--receipt-accent); }
+.dashboard-section-title {
+    font-size: 1.08em;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+}
+.dashboard-section-count {
+    font-size: 1em;
+    font-weight: 700;
+    padding: 2px 10px;
+    border-radius: 9999px;
+    background: var(--surface-subtle);
+    color: alpha(var(--color-text), 0.82);
+}
+.dashboard-subscription-cards {
+    background-color: var(--card-surface);
+    background-image: linear-gradient(135deg, alpha(var(--subscription-accent), 0.1) 0%, alpha(var(--subscription-accent), 0.025) 34%, transparent 60%);
+    border-radius: 14px;
+    padding: 0;
+    box-shadow: var(--card-rim), var(--card-ambient);
+}
+.dashboard-subscription-cards > .subscription-card:not(:last-child) {
+    border-bottom: 1px solid alpha(var(--color-text), 0.06);
+}
+.subscription-address {
+    font-size: 1em;
+    color: alpha(var(--color-text), 0.78);
+}
+.card-title.title-2 {
+    font-size: 14pt;
+    font-weight: 700;
+}
+.card-title > image {
+    -gtk-icon-size: 20px;
+    margin-top: 0;
+    padding: 5px;
+    border-radius: 9px;
+    background: var(--surface-subtle);
+}
+.parcel-card .card-title > image {
+    color: var(--parcel-accent);
+    background: alpha(var(--parcel-accent), 0.16);
+}
+.calendar-card .card-title > image {
+    color: var(--event-accent);
+    background: alpha(var(--event-accent), 0.16);
+}
+.ticket-card .card-title > image {
+    color: var(--ticket-accent);
+    background: alpha(var(--ticket-accent), 0.16);
+}
+.receipt-card .card-title > image {
+    color: var(--receipt-accent);
+    background: alpha(var(--receipt-accent), 0.16);
+}
+.card-detail > image {
+    -gtk-icon-size: 16px;
+    opacity: 0.85;
+}
+.calendar-details {
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: var(--surface-subtle);
+}
+.parcel-arrival {
+    font-weight: 600;
+    color: var(--parcel-accent);
+}
+.receipt-amount {
+    font-size: 1.8em;
+    font-weight: 800;
+    font-feature-settings: "tnum" 1;
+}
+.dashboard-card-header > button.flat {
+    opacity: 0.55;
+    min-width: 28px;
+    min-height: 28px;
+    border-radius: 9999px;
+}
+.dashboard-card-header > button.flat:hover {
+    opacity: 1;
+    background: var(--surface-hover);
+}
+.subscription-action {
+    padding: 4px 12px;
+    min-height: 30px;
+    background: var(--surface-subtle);
+}
+.subscription-action:hover {
+    background: alpha(var(--error-color), 0.18);
+    color: var(--error-color);
+}
+.subscription-action image { -gtk-icon-size: 16px; }
+.card-actions button.pill {
+    padding: 4px 12px;
+    min-height: 30px;
+}
+.card-primary-action {
+    padding: 4px 14px;
+    min-height: 30px;
+}
+.parcel-card .card-primary-action {
+    background: alpha(var(--parcel-accent), 0.18);
+    color: var(--parcel-accent);
+}
+.parcel-card .card-primary-action:hover {
+    background: alpha(var(--parcel-accent), 0.28);
+}
+.calendar-card .card-primary-action {
+    background: alpha(var(--event-accent), 0.18);
+    color: var(--event-accent);
+}
+.calendar-card .card-primary-action:hover {
+    background: alpha(var(--event-accent), 0.28);
+}
+.ticket-card .card-primary-action {
+    background: alpha(var(--ticket-accent), 0.18);
+    color: var(--ticket-accent);
+}
+.ticket-card .card-primary-action:hover {
+    background: alpha(var(--ticket-accent), 0.28);
+}
+.receipt-card .card-primary-action {
+    background: alpha(var(--receipt-accent), 0.18);
+    color: var(--receipt-accent);
+}
+.receipt-card .card-primary-action:hover {
+    background: alpha(var(--receipt-accent), 0.28);
+}
+.card-secondary-action {
+    padding: 4px 12px;
+    min-height: 30px;
+    background: var(--surface-subtle);
+}
+.card-secondary-action:hover {
+    background: var(--surface-hover);
+}
+.card-actions {
+    margin-top: 2px;
+}
 .card-actions > flowboxchild,
 .card-actions > flowboxchild:hover,
 .card-actions > flowboxchild:active,
@@ -15,7 +178,23 @@
     background: transparent;
     box-shadow: none;
 }
-.dashboard-navigation { margin: var(--spacing-sm); padding: var(--spacing-md); }
+.dashboard-navigation {
+    margin: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background-color: var(--surface-subtle);
+    transition: background-color 140ms ease;
+}
+.dashboard-navigation:hover {
+    background-color: var(--surface-hover);
+}
+.dashboard-navigation:checked {
+    background-color: alpha(@accent_color, 0.18);
+    color: @accent_color;
+}
+.dashboard-navigation:checked .account-text {
+    font-weight: 600;
+}
 .message-list-loading-spinner { min-width: 32px; min-height: 32px; }
 
 .attachment-section { padding: var(--spacing-md); }
@@ -30,38 +209,55 @@
 .attachment-overlay-actions { margin-right: var(--spacing-md); margin-bottom: var(--spacing-md); }
 
 .ticket-status {
-    border-radius: var(--spacing-md);
+    border-radius: 9999px;
     background: alpha(var(--color-text), 0.06);
-    padding: var(--spacing-xs) var(--spacing-sm);
+    padding: 4px 12px;
+    font-size: 1em;
+    font-weight: 700;
 }
 
 .ticket-status.ticket-confirmed {
-    color: var(--success-color);
-    background: alpha(var(--success-color), 0.12);
+    color: var(--ticket-accent);
+    background: alpha(var(--ticket-accent), 0.16);
 }
 
 .ticket-status.ticket-cancelled {
     color: var(--error-color);
-    background: alpha(var(--error-color), 0.12);
+    background: alpha(var(--error-color), 0.16);
 }
 
 .ticket-status.ticket-pending {
     color: var(--info-color);
-    background: alpha(var(--info-color), 0.12);
+    background: alpha(var(--info-color), 0.16);
 }
 
-.ticket-destinations { margin-top: var(--spacing-md); }
+.ticket-destinations {
+    margin-top: 2px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: var(--surface-subtle);
+}
 
 .ticket-passengers {
     margin-top: 0;
     padding: var(--spacing-md) 0;
 }
 
-.ticket-stop { padding: var(--spacing-xs) 0; }
+.ticket-stop {
+    padding: var(--spacing-xs) 4px;
+    border-radius: 8px;
+}
+.ticket-stop label {
+    font-feature-settings: "tnum" 1;
+}
+.ticket-stop-marker {
+    color: var(--ticket-accent);
+}
 .ticket-stop-line {
-    min-width: 1px;
-    min-height: var(--spacing-sm);
-    background: var(--borders);
+    min-width: 2px;
+    min-height: 12px;
+    border-radius: 2px;
+    background: alpha(var(--ticket-accent), 0.45);
 }
 
 .ticket-passengers > flowboxchild { padding: 0; }
@@ -73,12 +269,38 @@
 .dashboard-unsubscribe-status { margin: var(--spacing-sm) var(--spacing-lg); }
 
 .subscriptions-screen { background: @window_bg_color; }
-.subscriptions-content { margin: var(--spacing-lg); }
-.subscriptions-toolbar { padding: var(--spacing-md) var(--spacing-lg); }
+.subscriptions-content { margin: 16px 24px; }
+.subscriptions-toolbar {
+    margin: 12px 24px 24px 24px;
+    padding: 10px 18px;
+    border-radius: 14px;
+    background: var(--card-surface-strong);
+    box-shadow: var(--card-rim), 0 8px 24px alpha(var(--card-shadow), 0.28);
+}
+.subscriptions-bulk-action {
+    padding: 5px 16px;
+    min-height: 32px;
+}
 .subscriptions-list > row { color: var(--color-text); }
-.subscriptions-row { padding: var(--spacing-sm) var(--spacing-md); }
+.subscriptions-row { padding: 0; }
+.subscriptions-row-grid { padding: 14px 20px; }
 .subscriptions-list > row:not(:last-child) .subscriptions-row { border-bottom: 1px solid var(--border-color); }
 .subscriptions-list > row:hover .subscriptions-row { background-color: var(--message-row-hover-bg); }
-.subscriptions-list > row:selected .subscriptions-row { background-color: var(--message-row-selected-bg); }
-.subscriptions-list > row:selected:hover .subscriptions-row { background-color: alpha(@accent_color, 0.15); }
+.subscriptions-list > row:selected .subscriptions-row { background-color: alpha(@accent_color, 0.08); }
+.subscriptions-list > row:selected:hover .subscriptions-row { background-color: alpha(@accent_color, 0.14); }
 .subscriptions-status { margin: var(--spacing-sm) var(--spacing-lg); }
+
+.settings-window {
+    background-color: @window_bg_color;
+}
+.settings-window .boxed-list {
+    background-color: var(--card-surface);
+    border-radius: 16px;
+    box-shadow: var(--card-rim), var(--card-ambient);
+}
+.settings-window .boxed-list > row {
+    background-color: transparent;
+}
+.settings-window .boxed-list > row:hover {
+    background-color: var(--surface-subtle);
+}

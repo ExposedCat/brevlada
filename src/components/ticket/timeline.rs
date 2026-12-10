@@ -56,13 +56,13 @@ pub(super) fn view(reservation: &Reservation) -> gtk::Box {
     let mut stops = Vec::new();
     if reservation.start.is_some() || reservation.departure.is_some() {
         stops.push((
-            "user-home-symbolic",
+            "radio-checked-symbolic",
             stop("Departure", &reservation.start, &reservation.departure),
         ));
     }
     if reservation.end.is_some() || reservation.arrival.is_some() {
         stops.push((
-            "location-services-active-symbolic",
+            "mark-location-symbolic",
             stop("Arrival", &reservation.end, &reservation.arrival),
         ));
     }
@@ -74,7 +74,12 @@ pub(super) fn view(reservation: &Reservation) -> gtk::Box {
             line.add_css_class("ticket-stop-line");
             grid.attach(&line, 0, row - 1, 1, 1);
         }
-        grid.attach(&gtk::Image::from_icon_name(icon), 0, row, 1, 1);
+        let marker = gtk::Image::from_icon_name(icon);
+        marker.set_pixel_size(14);
+        marker.set_halign(gtk::Align::Center);
+        marker.set_valign(gtk::Align::Center);
+        marker.add_css_class("ticket-stop-marker");
+        grid.attach(&marker, 0, row, 1, 1);
         grid.attach(stop, 1, row, 1, 1);
     }
     timeline.append(&grid);

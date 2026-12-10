@@ -64,7 +64,7 @@ impl Dashboard {
         header.pack_end(&menu);
         header.pack_end(&refresh);
         widget.append(&header);
-        let unsubscribe_all = super::action_button("list-remove-symbolic", "Unsubscribe..");
+        let unsubscribe_all = super::action_button("list-remove-symbolic", "Manage all…");
         unsubscribe_all.remove_css_class("pill");
         unsubscribe_all.add_css_class("flat");
         let unsubscribe_status = horizontal("dashboard-unsubscribe-status", theme::SPACING);
@@ -394,7 +394,7 @@ mod diagnostics {
         );
         view.render(&entries, true, |_| false);
         assert_eq!(detached.get(), 0);
-        assert_eq!(button_text(&view.unsubscribe_all), "Unsubscribe..");
+        assert_eq!(button_text(&view.unsubscribe_all), "Manage all…");
         let subscriptions = view.subscriptions.compute_bounds(&window).unwrap();
         let sections = view.content.compute_bounds(&window).unwrap();
         assert!(subscriptions.x() + subscriptions.width() < sections.x());

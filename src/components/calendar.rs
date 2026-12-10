@@ -41,18 +41,20 @@ pub fn with_actions(
     let card = super::column("calendar-card");
     card.set_spacing(theme::SPACING);
     card.append(&super::card_title("view-pin-symbolic", &event.name));
+    let details = super::column("calendar-details");
+    details.set_spacing(theme::SMALL_SPACING);
     let date = event.date_label();
     if !date.is_empty() {
-        card.append(&super::card_detail("x-office-calendar-symbolic", &date));
+        details.append(&super::card_detail("x-office-calendar-symbolic", &date));
     }
     if let Some(location) = &event.location {
-        card.append(&super::card_detail(
+        details.append(&super::card_detail(
             "location-services-active-symbolic",
             location,
         ));
     }
     if let Some(organizer) = &event.organizer {
-        card.append(&super::selectable_label(
+        details.append(&super::selectable_label(
             &format!("Organized by {organizer}"),
             "dim-label",
         ));
@@ -66,8 +68,11 @@ pub fn with_actions(
             _ => None,
         };
         if let Some(status) = status {
-            card.append(&super::selectable_label(status, "dim-label"));
+            details.append(&super::selectable_label(status, "dim-label"));
         }
+    }
+    if details.first_child().is_some() {
+        card.append(&details);
     }
     let error = super::label("", "error");
     error.set_wrap(true);

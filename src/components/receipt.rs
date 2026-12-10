@@ -16,7 +16,7 @@ pub fn with_actions(receipt: &Receipt, sender: &str) -> (gtk::Box, gtk::FlowBox)
         "money-symbolic",
         receipt.merchant.as_deref().unwrap_or(sender),
     ));
-    widget.append(&text(&receipt.amount, "title-1"));
+    widget.append(&text(&receipt.amount, "receipt-amount"));
     widget.append(&text(
         &format!(
             "{} {}",
@@ -44,6 +44,7 @@ pub fn with_actions(receipt: &Receipt, sender: &str) -> (gtk::Box, gtk::FlowBox)
                 "View order"
             },
         );
+        link.add_css_class("card-primary-action");
         let url = url.clone();
         link.connect_clicked(move |_| super::links::open(&url));
         super::append_action(&actions, &link);
@@ -163,8 +164,18 @@ mod diagnostics {
         {
             let image = header.first_child().and_downcast::<gtk::Image>().unwrap();
             let title = header.last_child().and_downcast::<gtk::Label>().unwrap();
-            assert!(image.height() as f32 >= title.height() as f32 * 0.7);
-            assert!(image.height() <= title.height());
+            assert!(
+                image.height() as f32 >= title.height() as f32 * 0.7,
+                "image={} title={}",
+                image.height(),
+                title.height()
+            );
+            assert!(
+                image.height() <= title.height(),
+                "image={} title={}",
+                image.height(),
+                title.height()
+            );
         }
         for (class, icon) in [
             ("receipt-card", "money-symbolic"),

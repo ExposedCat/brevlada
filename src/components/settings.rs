@@ -46,6 +46,7 @@ impl SettingsWindow {
             .default_height(theme::SETTINGS_HEIGHT)
             .width_request(theme::SETTINGS_MIN_WIDTH)
             .height_request(theme::SETTINGS_MIN_HEIGHT)
+            .css_classes(["settings-window"])
             .build();
         window.set_application(parent.as_ref().application().as_ref());
         let navigation = super::settings_navigation::SettingsNavigation::new(&window);

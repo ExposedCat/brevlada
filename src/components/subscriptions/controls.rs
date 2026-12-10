@@ -13,7 +13,9 @@ impl Controls {
         let all = gtk::CheckButton::with_label("Select all");
         let count = super::super::label("", "dim-label");
         let unsubscribe = gtk::Button::with_label("Unsubscribe 0");
+        unsubscribe.add_css_class("pill");
         unsubscribe.add_css_class("destructive-action");
+        unsubscribe.add_css_class("subscriptions-bulk-action");
         widget.append(&all);
         widget.append(&count);
         widget.append(&unsubscribe);

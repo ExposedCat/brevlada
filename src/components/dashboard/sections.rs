@@ -3,6 +3,7 @@ use super::*;
 
 pub(super) struct SectionView {
     pub widget: gtk::Box,
+    count_badge: gtk::Label,
     cards: Option<gtk::Box>,
     flow: Option<super::super::calendar::Flow>,
     controls: Rc<Controls>,
@@ -11,6 +12,17 @@ pub(super) struct SectionView {
     widgets: HashMap<String, gtk::Box>,
     show_accounts: bool,
     expanded: bool,
+}
+
+fn section_class(section: Section) -> &'static str {
+    match section {
+        Section::Subscriptions => "dashboard-section-subscriptions",
+        Section::Parcels => "dashboard-section-parcels",
+        Section::Events => "dashboard-section-events",
+        Section::Tickets => "dashboard-section-tickets",
+        Section::Receipts => "dashboard-section-receipts",
+        Section::Orders => "dashboard-section-orders",
+    }
 }
 
 fn same_card(left: &Entry, right: &Entry) -> bool {
@@ -23,13 +35,28 @@ fn same_card(left: &Entry, right: &Entry) -> bool {
 impl SectionView {
     fn new(dashboard: &Dashboard, section: Section) -> Self {
         let widget = column("dashboard-section");
+        widget.add_css_class(section_class(section));
         widget.set_spacing(theme::SMALL_SPACING);
-        let heading = horizontal("dashboard-section-heading", theme::SMALL_SPACING);
-        heading.append(&label(section.title(), "title-3"));
+        let heading = horizontal("dashboard-section-heading", 8);
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("dashboard-section-dot");
+        dot.set_valign(gtk::Align::Center);
+        heading.append(&dot);
+        let title = label(section.title(), "dashboard-section-title");
+        title.set_hexpand(false);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        title.set_valign(gtk::Align::Center);
+        heading.append(&title);
+        let count_badge = label("", "dashboard-section-count");
+        count_badge.set_hexpand(false);
+        count_badge.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        count_badge.set_valign(gtk::Align::Center);
+        heading.append(&count_badge);
         widget.append(&heading);
         let cards = (section == Section::Subscriptions).then(|| {
             let cards = column("dashboard-subscription-cards");
-            cards.set_spacing(theme::SPACING);
+            cards.set_spacing(0);
+            cards.set_overflow(gtk::Overflow::Hidden);
             widget.append(&cards);
             cards
         });
@@ -37,6 +64,7 @@ impl SectionView {
         widget.append(&controls.widget);
         Self {
             widget,
+            count_badge,
             cards,
             flow: None,
             controls,
@@ -178,6 +206,7 @@ impl Dashboard {
         let view = sections
             .entry(section)
             .or_insert_with(|| SectionView::new(self, section));
+        view.count_badge.set_text(&count.to_string());
         let tiles = view.update(items, show_accounts, expanded_limit.is_some());
         let shown = view
             .flow

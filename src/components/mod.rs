@@ -145,10 +145,11 @@ pub fn card_title(icon: &str, title: &str) -> gtk::Box {
     let row = horizontal("card-title", crate::theme::SMALL_SPACING);
     row.add_css_class("title-2");
     let icon = gtk::Image::from_icon_name(icon);
-    icon.set_valign(gtk::Align::Start);
+    icon.set_valign(gtk::Align::Center);
     row.append(&icon);
     let title = selectable_label(title, "");
     title.set_halign(gtk::Align::Fill);
+    title.set_valign(gtk::Align::Center);
     title.set_wrap(true);
     title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     title.set_ellipsize(gtk::pango::EllipsizeMode::None);
@@ -159,10 +160,11 @@ pub fn card_title(icon: &str, title: &str) -> gtk::Box {
 pub fn card_detail(icon: &str, value: &str) -> gtk::Box {
     let row = horizontal("card-detail", crate::theme::SMALL_SPACING);
     let icon = gtk::Image::from_icon_name(icon);
-    icon.set_valign(gtk::Align::Start);
+    icon.set_valign(gtk::Align::Center);
     row.append(&icon);
     let value = selectable_label(value, "");
     value.set_halign(gtk::Align::Fill);
+    value.set_valign(gtk::Align::Center);
     value.set_wrap(true);
     value.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     value.set_ellipsize(gtk::pango::EllipsizeMode::None);

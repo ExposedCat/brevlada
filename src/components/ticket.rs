@@ -33,6 +33,7 @@ fn detail(icon: &str, title: &str, value: &str) -> gtk::Box {
 
 fn link(url: &str, title: &str) -> gtk::Button {
     let button = super::action_button("web-browser-symbolic", title);
+    button.add_css_class("card-primary-action");
     let url = url.to_owned();
     button.connect_clicked(move |_| super::links::open(&url));
     button

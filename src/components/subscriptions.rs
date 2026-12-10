@@ -55,6 +55,7 @@ impl Subscriptions {
         let header = adw::HeaderBar::builder()
             .title_widget(&title)
             .show_start_title_buttons(false)
+            .css_classes(["dashboard-header"])
             .build();
         header.pack_start(&back);
         widget.append(&header);
@@ -77,11 +78,24 @@ impl Subscriptions {
             .css_classes(["message-list-view", "subscriptions-list"])
             .build();
         let scroll = super::scroll(&list);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_valign(gtk::Align::Start);
         scroll.add_css_class("subscriptions-content");
         scroll.add_css_class("message-list-surface");
         scroll.set_overflow(gtk::Overflow::Hidden);
-        widget.append(&scroll);
-        widget.append(&bottom.widget);
+        let list_clamp = adw::Clamp::builder()
+            .child(&scroll)
+            .maximum_size(1080)
+            .tightening_threshold(1080)
+            .vexpand(true)
+            .build();
+        let bottom_clamp = adw::Clamp::builder()
+            .child(&bottom.widget)
+            .maximum_size(1080)
+            .tightening_threshold(1080)
+            .build();
+        widget.append(&list_clamp);
+        widget.append(&bottom_clamp);
         let screen = Rc::new(Self {
             widget,
             back,

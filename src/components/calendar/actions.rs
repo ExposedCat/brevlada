@@ -62,6 +62,7 @@ pub(super) fn responses(
 
 pub(in crate::components) fn save(event: &Event, error: &gtk::Label) -> gtk::Button {
     let button = super::super::action_button("x-office-calendar-symbolic", "Save to Calendar");
+    button.add_css_class("card-primary-action");
     button.set_tooltip_text(Some("Open this event in your default calendar app"));
     let event = event.clone();
     let error = error.clone();
