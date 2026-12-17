@@ -31,6 +31,7 @@ impl State {
             );
             state.connect_account_settings(&settings, path.clone());
             state.connect_sync_settings(&settings);
+            state.connect_mcp_settings(&settings, path.clone());
             let weak = Rc::downgrade(&state);
             let path = path.clone();
             settings

@@ -5,6 +5,7 @@ mod background;
 mod bench;
 mod components;
 mod external;
+mod mcp;
 mod models;
 mod theme;
 mod window;
@@ -17,6 +18,24 @@ use std::{
 };
 
 fn main() -> glib::ExitCode {
+    if mcp::is_mcp_invocation() {
+        return match mcp::run() {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("brevlada mcp error: {error:#}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
+    if mcp::is_mcp_info_invocation() {
+        return match mcp::run_info() {
+            Ok(()) => glib::ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("brevlada mcp-info error: {error:#}");
+                glib::ExitCode::FAILURE
+            }
+        };
+    }
     gio::resources_register_include!("brevlada.gresource").expect("Bundled resources are invalid");
     let app = adw::Application::builder()
         .application_id("com.chipichapa.Brevlada")

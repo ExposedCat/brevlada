@@ -33,6 +33,7 @@ pub struct SettingsWindow {
     pub accounts_section: adw::ActionRow,
     pub sync: std::rc::Rc<super::sync_settings::SyncSettings>,
     pub sync_section: adw::ActionRow,
+    pub mcp: std::rc::Rc<super::mcp_settings::McpSettingsPage>,
 }
 
 impl SettingsWindow {
@@ -88,6 +89,8 @@ impl SettingsWindow {
         let sync_section =
             navigation.add_section("Automatic sync", "view-refresh-symbolic", &sync.page);
         navigation.add_section("Privacy", "changes-prevent-symbolic", &privacy);
+        let mcp = super::mcp_settings::McpSettingsPage::new();
+        navigation.add_section("MCP server", "network-server-symbolic", &mcp.page);
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&navigation.split));
         window.set_content(Some(&toasts));
@@ -99,6 +102,7 @@ impl SettingsWindow {
             accounts_section,
             sync,
             sync_section,
+            mcp,
         }
     }
 }

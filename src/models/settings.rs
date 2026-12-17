@@ -1,6 +1,26 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, io::ErrorKind, path::Path, sync::Mutex};
 
+pub const DEFAULT_MCP_PORT: u16 = 38471;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct McpSettings {
+    pub enabled: bool,
+    pub autostart: bool,
+    pub port: u16,
+}
+
+impl Default for McpSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            autostart: true,
+            port: DEFAULT_MCP_PORT,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct AccountSettings {
@@ -22,6 +42,7 @@ pub struct Settings {
     pub background_service: bool,
     pub start_at_login: bool,
     pub accounts: HashMap<String, AccountSettings>,
+    pub mcp: McpSettings,
 }
 
 impl Default for Settings {
@@ -31,6 +52,7 @@ impl Default for Settings {
             background_service: true,
             start_at_login: true,
             accounts: HashMap::new(),
+            mcp: McpSettings::default(),
         }
     }
 }
@@ -138,6 +160,31 @@ mod tests {
                 trust_all_senders
             );
         }
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn mcp_settings_default_opt_in_and_persist_custom_port() {
+        let settings: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.mcp.enabled);
+        assert!(settings.mcp.autostart);
+        assert_eq!(settings.mcp.port, DEFAULT_MCP_PORT);
+
+        let directory = std::env::temp_dir().join(format!(
+            "brevlada-mcp-settings-{}",
+            gtk::glib::uuid_string_random()
+        ));
+        let path = directory.join("settings.json");
+        Settings::update(&path, |settings| {
+            settings.mcp.enabled = true;
+            settings.mcp.autostart = false;
+            settings.mcp.port = 41234;
+        })
+        .unwrap();
+        let loaded = Settings::load(&path).unwrap();
+        assert!(loaded.mcp.enabled);
+        assert!(!loaded.mcp.autostart);
+        assert_eq!(loaded.mcp.port, 41234);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -261,6 +261,11 @@ mod tests {
         let (worker, commands) = crate::backend::worker::Worker::recording();
         let engine = Rc::new(super::super::Engine {
             worker: Rc::new(worker),
+            mcp: Rc::new(crate::mcp::Service::new(
+                std::path::PathBuf::new(),
+                std::path::PathBuf::new(),
+                std::path::PathBuf::new(),
+            )),
             listener: RefCell::default(),
             timer: RefCell::default(),
             notified: RefCell::default(),

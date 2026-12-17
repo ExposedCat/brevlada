@@ -26,6 +26,7 @@ mod html_editor;
 mod html_formatting;
 pub mod links;
 pub mod mail_shortcuts;
+pub mod mcp_settings;
 mod menu_item;
 mod message_row;
 pub mod motion;

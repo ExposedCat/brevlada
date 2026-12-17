@@ -218,7 +218,7 @@ impl Mail {
         Ok(uids)
     }
 
-    pub(super) fn body_with_validity(
+    pub(crate) fn body_with_validity(
         &mut self,
         folder: &str,
         uid: u32,
@@ -228,7 +228,7 @@ impl Mail {
         self.body_with_validity_hint(folder, uid, validity, inline, None)
     }
 
-    pub(super) fn body_with_validity_hint(
+    pub(crate) fn body_with_validity_hint(
         &mut self,
         folder: &str,
         uid: u32,
@@ -316,6 +316,220 @@ impl Mail {
             .uid_store(uid.to_string(), "+FLAGS.SILENT (\\Seen)")?;
         Ok(())
     }
+
+    pub(crate) fn mark_answered(
+        &mut self,
+        folder: &str,
+        uid: u32,
+        validity: Option<u32>,
+    ) -> Result<()> {
+        self.state.ensure_selected(
+            &mut self.session,
+            folder,
+            true,
+            validity,
+            "Mailbox changed while marking message answered",
+        )?;
+        self.session
+            .uid_store(uid.to_string(), "+FLAGS.SILENT (\\Answered)")?;
+        Ok(())
+    }
+
+    pub(crate) fn folder_details(&mut self, include_counts: bool) -> Result<Vec<FolderInfo>> {
+        folder_details(&mut self.session, include_counts)
+    }
+
+    pub(crate) fn create_folder(&mut self, name: &str) -> Result<()> {
+        anyhow::ensure!(
+            !name.trim().is_empty() && !name.chars().any(char::is_control),
+            "Invalid folder name"
+        );
+        self.session.create(name)?;
+        Ok(())
+    }
+
+    pub(crate) fn rename_folder(&mut self, from: &str, to: &str) -> Result<()> {
+        anyhow::ensure!(
+            !from.trim().is_empty()
+                && !to.trim().is_empty()
+                && !from.chars().any(char::is_control)
+                && !to.chars().any(char::is_control),
+            "Invalid folder name"
+        );
+        self.state.invalidate();
+        self.session.rename(from, to)?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_folder(&mut self, name: &str) -> Result<()> {
+        anyhow::ensure!(
+            !name.trim().is_empty() && !name.chars().any(char::is_control),
+            "Invalid folder name"
+        );
+        anyhow::ensure!(
+            !name.eq_ignore_ascii_case("INBOX"),
+            "INBOX cannot be deleted"
+        );
+        self.state.invalidate();
+        self.session.delete(name)?;
+        Ok(())
+    }
+
+    pub(crate) fn copy_uids(
+        &mut self,
+        folder: &str,
+        validity: Option<u32>,
+        uids: &[u32],
+        destination: &str,
+    ) -> Result<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let folders = self.session.list(None, Some("*"))?;
+        anyhow::ensure!(
+            folders.iter().any(|item| {
+                item.name() == destination
+                    && !item
+                        .attributes()
+                        .contains(&imap::types::NameAttribute::NoSelect)
+            }),
+            "Destination folder is not selectable"
+        );
+        self.state.ensure_selected(
+            &mut self.session,
+            folder,
+            false,
+            validity,
+            "Mailbox changed while copying messages",
+        )?;
+        let target = super::special_use::quoted(destination)?;
+        for chunk in uids.chunks(200) {
+            let sequence = chunk
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            self.session.uid_copy(&sequence, &target)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn search_uids(&mut self, folder: &str, query: &str) -> Result<(u32, Vec<u32>)> {
+        anyhow::ensure!(
+            !query.trim().is_empty() && !query.chars().any(char::is_control),
+            "Invalid IMAP search query"
+        );
+        let validity = self
+            .state
+            .ensure_selected(
+                &mut self.session,
+                folder,
+                false,
+                None,
+                "Mailbox changed while searching",
+            )?
+            .context("Missing UIDVALIDITY")?;
+        let mut uids: Vec<u32> = self.session.uid_search(query)?.into_iter().collect();
+        uids.sort_unstable_by(|a, b| b.cmp(a));
+        Ok((validity, uids))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FolderInfo {
+    pub name: String,
+    pub role: Option<String>,
+    pub total: Option<u32>,
+    pub unread: Option<u32>,
+}
+
+fn folder_role(name: &str, attributes: &[imap::types::NameAttribute<'_>]) -> Option<String> {
+    if name.eq_ignore_ascii_case("INBOX") {
+        return Some("inbox".into());
+    }
+    for attribute in attributes {
+        if let imap::types::NameAttribute::Custom(value) = attribute {
+            let role = match value.to_ascii_lowercase().as_str() {
+                "\\sent" => Some("sent"),
+                "\\drafts" => Some("drafts"),
+                "\\trash" => Some("trash"),
+                "\\junk" => Some("spam"),
+                "\\archive" => Some("archive"),
+                "\\all" => Some("all"),
+                "\\flagged" => Some("flagged"),
+                "\\important" => Some("important"),
+                _ => None,
+            };
+            if let Some(role) = role {
+                return Some(role.into());
+            }
+        }
+    }
+    None
+}
+
+fn folder_counts<T: Read + Write>(
+    session: &mut Session<T>,
+    folder: &str,
+) -> Result<(Option<u32>, Option<u32>)> {
+    use imap::types::{StatusAttribute, UnsolicitedResponse};
+
+    for _ in session.unsolicited_responses.try_iter() {}
+    session.status(folder, "(MESSAGES UNSEEN)")?;
+    let mut total = None;
+    let mut unread = None;
+    for response in session.unsolicited_responses.try_iter() {
+        if let UnsolicitedResponse::Status {
+            mailbox,
+            attributes,
+        } = response
+            && (mailbox == folder
+                || (mailbox.eq_ignore_ascii_case("INBOX") && folder.eq_ignore_ascii_case("INBOX")))
+        {
+            for attribute in attributes {
+                match attribute {
+                    StatusAttribute::Messages(value) => total = Some(value),
+                    StatusAttribute::Unseen(value) => unread = Some(value),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok((total, unread))
+}
+
+fn folder_details<T: Read + Write>(
+    session: &mut Session<T>,
+    include_counts: bool,
+) -> Result<Vec<FolderInfo>> {
+    let listed = session.list(None, Some("*"))?;
+    let mut folders = Vec::new();
+    for item in listed.iter() {
+        if item
+            .attributes()
+            .contains(&imap::types::NameAttribute::NoSelect)
+        {
+            continue;
+        }
+        let name = item.name().to_owned();
+        let role = folder_role(&name, item.attributes());
+        folders.push(FolderInfo {
+            name,
+            role,
+            total: None,
+            unread: None,
+        });
+    }
+    folders.sort_by(|a, b| a.name.cmp(&b.name));
+    if include_counts {
+        for folder in &mut folders {
+            if let Ok((total, unread)) = folder_counts(session, &folder.name) {
+                folder.total = total;
+                folder.unread = unread;
+            }
+        }
+    }
+    Ok(folders)
 }
 
 impl Drop for Mail {
@@ -511,5 +725,32 @@ mod tests {
         let wire = String::from_utf8(written.lock().unwrap().clone()).unwrap();
         assert_eq!(wire.matches("EXAMINE ").count(), 2);
         assert_eq!(wire.matches("SELECT ").count(), 1);
+    }
+
+    #[test]
+    fn reads_folder_special_use_roles_and_optional_status_counts() {
+        let mut session = session(concat!(
+            "* LIST (\\HasNoChildren) \"/\" INBOX\r\n",
+            "* LIST (\\Sent) \"/\" Sent\r\n",
+            "* LIST (\\Noselect) \"/\" Container\r\n",
+            "* LIST (\\Archive) \"/\" Archive\r\n",
+            "a2 OK LIST completed\r\n",
+            "* STATUS Archive (MESSAGES 42 UNSEEN 0)\r\na3 OK STATUS completed\r\n",
+            "* STATUS INBOX (MESSAGES 10 UNSEEN 3)\r\na4 OK STATUS completed\r\n",
+            "* STATUS Sent (MESSAGES 7 UNSEEN 0)\r\na5 OK STATUS completed\r\n",
+        ));
+        let folders = folder_details(&mut session, true).unwrap();
+        assert_eq!(folders.len(), 3);
+        assert_eq!(folders[0].name, "Archive");
+        assert_eq!(folders[0].role.as_deref(), Some("archive"));
+        assert_eq!(folders[0].total, Some(42));
+        assert_eq!(folders[0].unread, Some(0));
+        assert_eq!(folders[1].name, "INBOX");
+        assert_eq!(folders[1].role.as_deref(), Some("inbox"));
+        assert_eq!(folders[1].total, Some(10));
+        assert_eq!(folders[1].unread, Some(3));
+        assert_eq!(folders[2].name, "Sent");
+        assert_eq!(folders[2].role.as_deref(), Some("sent"));
+        assert_eq!(folders[2].total, Some(7));
     }
 }

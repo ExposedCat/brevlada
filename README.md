@@ -21,6 +21,7 @@
 - **One place for what matters** — the dashboard brings together upcoming plans, deliveries, tickets, purchases, and newsletters you want to leave.
 - **Private by default** — remote images stay hidden until you trust a sender, and your mail stays cached locally for instant offline reading.
 - **Native to GNOME** — connects seamlessly to your existing GNOME Online Accounts.
+- **Built-in MCP server** — opt-in local HTTP (`Settings -> MCP server`) and stdio (`brevlada --mcp`) server giving AI agents full access to your mail. See [MCP.md](MCP.md) for setup and auto-discovery.
 
 <br>
 

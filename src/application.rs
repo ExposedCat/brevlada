@@ -2,6 +2,7 @@ mod notifications;
 
 use crate::{
     backend::worker::{self, Command, Event},
+    mcp,
     models::settings::Settings,
     theme,
 };
@@ -13,6 +14,7 @@ type Listener = Box<dyn Fn(Event)>;
 
 pub struct Engine {
     pub worker: Rc<worker::Worker>,
+    pub mcp: Rc<mcp::Service>,
     listener: RefCell<Option<Listener>>,
     timer: RefCell<Option<glib::SourceId>>,
     notified: RefCell<HashSet<(String, String, u32, u32)>>,
@@ -22,9 +24,13 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(app: &adw::Application) -> Rc<Self> {
-        let (worker, events) = worker::start(glib::user_data_dir().join("brevlada/emails.db"));
+        let (db_path, settings_path, info_path) = mcp::Service::default_paths();
+        let (worker, events) = worker::start(db_path.clone());
+        let mcp = Rc::new(mcp::Service::new(db_path, settings_path, info_path));
+        mcp.start_if_configured();
         let engine = Rc::new(Self {
             worker: Rc::new(worker),
+            mcp,
             listener: RefCell::default(),
             timer: RefCell::default(),
             notified: RefCell::default(),
@@ -70,6 +76,7 @@ impl Engine {
         if let Some(timer) = self.timer.borrow_mut().take() {
             timer.remove();
         }
+        self.mcp.stop();
         self.worker.stop();
     }
 

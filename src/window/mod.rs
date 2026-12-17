@@ -13,6 +13,7 @@ mod external;
 mod lifecycle;
 mod list_actions;
 mod lists;
+mod mcp_settings;
 mod message_navigation;
 mod navigation_origin;
 mod notifications;
@@ -50,6 +51,7 @@ use std::{
 
 struct State {
     sender: Rc<worker::Worker>,
+    mcp: RefCell<Option<Rc<crate::mcp::Service>>>,
     sender_actions: RefCell<models::pending_actions::PendingActions>,
     undo_history: RefCell<models::undo::History>,
     undo_group: Cell<Option<u64>>,
@@ -187,6 +189,7 @@ pub fn create(app: &adw::Application, engine: &Rc<crate::application::Engine>) {
     let queue = sender.avatars();
     let avatars = ui::avatars::Avatars::new(move |email| queue.push(email.to_owned()));
     let state = State::new(shell, sender, ui::expansion::Expansion::load(), avatars);
+    *state.mcp.borrow_mut() = Some(engine.mcp.clone());
     state.install_external(app);
     state.connect_settings(
         &window,
@@ -443,6 +446,7 @@ impl State {
         conversation_more.set_margin_bottom(theme::SPACING);
         let state = Rc::new(State {
             sender: sender.into(),
+            mcp: RefCell::new(None),
             account: RefCell::new(None),
             external_requests: RefCell::default(),
             folder: RefCell::new(String::new()),

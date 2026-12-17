@@ -347,7 +347,7 @@ impl Mail {
             .messages)
     }
 
-    pub(super) fn header_batch_with_sizes(
+    pub(crate) fn header_batch_with_sizes(
         &mut self,
         folder: &str,
         validity: u32,

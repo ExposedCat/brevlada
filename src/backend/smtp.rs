@@ -63,6 +63,10 @@ impl<S: Read + Write> Client<S> {
 }
 
 pub fn send(account: &Account, draft: &Draft) -> Result<Message> {
+    send_with_bcc(account, draft, "")
+}
+
+pub fn send_with_bcc(account: &Account, draft: &Draft, bcc: &str) -> Result<Message> {
     super::attachments::validate(&draft.attachments)?;
     let settings = account
         .smtp
@@ -74,8 +78,12 @@ pub fn send(account: &Account, draft: &Draft) -> Result<Message> {
         "SMTP encryption is not enabled in Online Accounts"
     );
     let to = addresses(&draft.to)?;
-    ensure!(!to.is_empty(), "Enter a recipient");
     let cc = addresses(&draft.cc)?;
+    let bcc = addresses(bcc)?;
+    ensure!(
+        !to.is_empty() || (!bcc.is_empty() && draft.to.trim().is_empty()),
+        "Enter a recipient"
+    );
     let from = addresses(&account.email)?;
     ensure!(from.len() == 1, "Account email address is invalid");
     ensure!(
@@ -93,7 +101,16 @@ pub fn send(account: &Account, draft: &Draft) -> Result<Message> {
     if settings.ssl {
         let mut client = Client::new(tls.connect(&settings.host, socket)?);
         client.response(220)?;
-        deliver(&mut client, account, settings, &from[0], &to, &cc, &message)?;
+        deliver(
+            &mut client,
+            account,
+            settings,
+            &from[0],
+            &to,
+            &cc,
+            &bcc,
+            &message,
+        )?;
     } else {
         let mut client = Client::new(socket);
         client.response(220)?;
@@ -105,7 +122,16 @@ pub fn send(account: &Account, draft: &Draft) -> Result<Message> {
         client.command("STARTTLS", 220)?;
         let stream = client.0.into_inner();
         let mut client = Client::new(tls.connect(&settings.host, stream)?);
-        deliver(&mut client, account, settings, &from[0], &to, &cc, &message)?;
+        deliver(
+            &mut client,
+            account,
+            settings,
+            &from[0],
+            &to,
+            &cc,
+            &bcc,
+            &message,
+        )?;
     }
     let message = super::parser::parse(0, message.as_bytes(), true, true)?;
     if let Err(error) =
@@ -116,6 +142,7 @@ pub fn send(account: &Account, draft: &Draft) -> Result<Message> {
     Ok(message)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn deliver<S: Read + Write>(
     client: &mut Client<S>,
     account: &Account,
@@ -123,6 +150,7 @@ fn deliver<S: Read + Write>(
     from: &str,
     to: &[String],
     cc: &[String],
+    bcc: &[String],
     message: &str,
 ) -> Result<()> {
     client.command("EHLO localhost", 250)?;
@@ -152,7 +180,7 @@ fn deliver<S: Read + Write>(
         }
     }
     client.command(&format!("MAIL FROM:<{from}>"), 250)?;
-    for recipient in to.iter().chain(cc) {
+    for recipient in to.iter().chain(cc).chain(bcc) {
         client.command(&format!("RCPT TO:<{recipient}>"), 250)?;
     }
     client.command("DATA", 354)?;
@@ -243,7 +271,12 @@ fn message(account: &Account, draft: &Draft, to: &[String], cc: &[String]) -> Re
     } else {
         format!("{} <{from}>", encoded(&account.name))
     };
-    let mut output = format!("From: {sender}\r\nTo: {}\r\n", to.join(", "));
+    let to_header = if to.is_empty() && cc.is_empty() {
+        "undisclosed-recipients:;".to_owned()
+    } else {
+        to.join(", ")
+    };
+    let mut output = format!("From: {sender}\r\nTo: {to_header}\r\n");
     if !cc.is_empty() {
         output.push_str(&format!("Cc: {}\r\n", cc.join(", ")));
     }
@@ -408,5 +441,103 @@ mod tests {
             ..unfinished
         };
         assert!(draft_message(&account, &injection).is_err());
+    }
+
+    #[test]
+    fn delivers_bcc_recipients_without_leaking_bcc_header() {
+        use std::{
+            io::Cursor,
+            sync::{Arc, Mutex},
+        };
+
+        struct MockSmtp {
+            read: Cursor<Vec<u8>>,
+            written: Arc<Mutex<Vec<u8>>>,
+        }
+        impl Read for MockSmtp {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.read.read(buf)
+            }
+        }
+        impl Write for MockSmtp {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.written.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let account = Account {
+            path: String::new(),
+            email: "me@example.com".into(),
+            name: "Me".into(),
+            host: String::new(),
+            username: String::new(),
+            port: 993,
+            ssl: true,
+            tls: false,
+            oauth2: false,
+            smtp: None,
+        };
+        let settings = SmtpSettings {
+            host: "smtp.example.com".into(),
+            port: 465,
+            username: String::new(),
+            ssl: true,
+            tls: false,
+            auth: false,
+            login: false,
+            plain: false,
+            xoauth2: false,
+        };
+        let draft = Draft {
+            attachments_loaded: true,
+            to: "to@example.com".into(),
+            cc: "cc@example.com".into(),
+            subject: "Update".into(),
+            text: "Hello team".into(),
+            html: None,
+            attachments: Vec::new(),
+            attachment_names: Vec::new(),
+            removed_attachments: Vec::new(),
+            attachment_source: None,
+            in_reply_to: None,
+            references: Vec::new(),
+        };
+        let to = addresses(&draft.to).unwrap();
+        let cc = addresses(&draft.cc).unwrap();
+        let bcc = addresses("hidden1@example.com, hidden2@example.com").unwrap();
+        let raw = message(&account, &draft, &to, &cc).unwrap();
+        assert!(!raw.contains("hidden1@example.com"));
+        assert!(!raw.contains("hidden2@example.com"));
+        assert!(!raw.to_ascii_lowercase().contains("\r\nbcc:"));
+
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let responses = "250 ok\r\n250 ok\r\n250 ok\r\n250 ok\r\n250 ok\r\n250 ok\r\n354 go\r\n250 sent\r\n221 bye\r\n";
+        let mut client = Client::new(MockSmtp {
+            read: Cursor::new(responses.as_bytes().to_vec()),
+            written: written.clone(),
+        });
+        deliver(
+            &mut client,
+            &account,
+            &settings,
+            "me@example.com",
+            &to,
+            &cc,
+            &bcc,
+            &raw,
+        )
+        .unwrap();
+        let wire = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(wire.contains("RCPT TO:<to@example.com>\r\n"));
+        assert!(wire.contains("RCPT TO:<cc@example.com>\r\n"));
+        assert!(wire.contains("RCPT TO:<hidden1@example.com>\r\n"));
+        assert!(wire.contains("RCPT TO:<hidden2@example.com>\r\n"));
+
+        let bcc_only = message(&account, &draft, &[], &[]).unwrap();
+        assert!(bcc_only.contains("To: undisclosed-recipients:;\r\n"));
     }
 }

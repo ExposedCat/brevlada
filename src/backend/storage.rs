@@ -31,6 +31,8 @@ mod conversation;
 mod dashboard;
 #[path = "sync_history.rs"]
 mod history;
+#[path = "mcp_storage.rs"]
+pub mod mcp;
 #[path = "message_storage.rs"]
 mod messages;
 #[path = "storage_migration.rs"]

@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 
 pub(super) const HEADER_FIELDS_QUERY: &str = "BODY.PEEK[HEADER.FIELDS (From To Cc Reply-To Subject Date Message-ID In-Reply-To References List-Unsubscribe List-Unsubscribe-Post)]";
 
-pub(super) struct HeaderBatch {
+pub(crate) struct HeaderBatch {
     pub messages: Vec<Message>,
     pub sizes: Vec<(u32, u32)>,
 }

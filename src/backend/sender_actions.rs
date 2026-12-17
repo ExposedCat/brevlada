@@ -11,6 +11,169 @@ pub struct Outcome {
     pub destination: Option<String>,
 }
 
+pub(crate) struct HeadlessOutcome {
+    pub affected_uids: Vec<u32>,
+    pub destination: Option<String>,
+    pub cache_warning: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_headless(
+    mail: &mut Mail,
+    account: &Account,
+    folder: &str,
+    target: &crate::models::action_target::ActionTarget,
+    action: SenderAction,
+    settings: &crate::models::settings::Settings,
+    storage: &mut Storage,
+    expected_validity: Option<u32>,
+) -> Result<HeadlessOutcome> {
+    let action = if action == SenderAction::Archive {
+        super::account_settings::archive_action(settings, &account.email, action)
+    } else {
+        action
+    };
+    let (messages, destination) = match target {
+        crate::models::action_target::ActionTarget::Sender(sender) => {
+            apply(&mut mail.session, folder, sender, action.clone())?
+        }
+        crate::models::action_target::ActionTarget::Messages(messages) => apply_messages(
+            mail,
+            folder,
+            expected_validity.or(storage.validity(&account.email, folder)?),
+            messages,
+            action.clone(),
+        )?,
+    };
+    let affected_uids: Vec<u32> = messages.iter().map(|message| message.uid).collect();
+    let mut cache_warning = None;
+    if let Err(failure) = storage.confirm_action(&account.email, folder, &messages, action) {
+        cache_warning = Some(format!(
+            "Action completed, but the mail cache could not update: {failure}"
+        ));
+    }
+    let refresh = (|| -> Result<()> {
+        let revision = storage.read_revision()?;
+        let (validity, flags) = mail.inventory(folder)?;
+        storage.inventory_since(&account.email, folder, validity, &flags, revision)?;
+        Ok(())
+    })();
+    if let Err(failure) = refresh
+        && cache_warning.is_none()
+    {
+        cache_warning = Some(format!(
+            "Action completed, but the folder cache could not refresh: {failure}"
+        ));
+    }
+    Ok(HeadlessOutcome {
+        affected_uids,
+        destination,
+        cache_warning,
+    })
+}
+
+pub(crate) fn expunge_headless(
+    mail: &mut Mail,
+    account: &Account,
+    folder: &str,
+    target: &crate::models::action_target::ActionTarget,
+    storage: &mut Storage,
+    expected_validity: Option<u32>,
+) -> Result<HeadlessOutcome> {
+    let (validity, messages) = match target {
+        crate::models::action_target::ActionTarget::Sender(sender) => {
+            ensure!(!sender.is_empty(), "Sender has no email address");
+            ensure!(
+                !sender.chars().any(char::is_control),
+                "Sender address contains invalid characters"
+            );
+            let validity = mail
+                .session
+                .select(folder)?
+                .uid_validity
+                .context("Missing UIDVALIDITY")?;
+            let escaped = sender.replace('\\', "\\\\").replace('"', "\\\"");
+            let candidates: Vec<_> = mail
+                .session
+                .uid_search(format!("FROM \"{escaped}\""))?
+                .into_iter()
+                .collect();
+            let mut found = Vec::new();
+            for chunk in candidates.chunks(200) {
+                found.extend(
+                    super::mail_headers::fetch(&mut mail.session, folder, None, validity, chunk)?
+                        .into_iter()
+                        .filter(|message| senders::key(message) == *sender),
+                );
+            }
+            (validity, found)
+        }
+        crate::models::action_target::ActionTarget::Messages(messages) => {
+            let validity = expected_validity
+                .or(storage.validity(&account.email, folder)?)
+                .context("Mailbox is not ready; sync the folder and retry")?;
+            let uids: Vec<_> = messages.iter().map(|(uid, _)| *uid).collect();
+            let mut verified = Vec::new();
+            for chunk in uids.chunks(200) {
+                for header in mail.header_batch(folder, validity, chunk)? {
+                    ensure!(
+                        messages
+                            .iter()
+                            .any(|(uid, id)| *uid == header.uid && *id == header.message_id),
+                        "Message changed on the server; sync the folder and retry"
+                    );
+                    verified.push(header);
+                }
+            }
+            (validity, verified)
+        }
+    };
+    let uids: Vec<u32> = messages.iter().map(|message| message.uid).collect();
+    if !uids.is_empty() {
+        let capabilities = mail.session.capabilities()?;
+        ensure!(
+            capabilities.has_str("UIDPLUS"),
+            "Mail server needs UIDPLUS support to permanently expunge messages safely"
+        );
+        ensure!(
+            mail.session.select(folder)?.uid_validity == Some(validity),
+            "Mailbox changed during permanent deletion; please retry"
+        );
+        for chunk in uids.chunks(200) {
+            let seq = sequence(chunk);
+            mail.session.uid_store(&seq, "+FLAGS.SILENT (\\Deleted)")?;
+            mail.session.uid_expunge(&seq)?;
+        }
+        mail.state.invalidate();
+    }
+    let mut cache_warning = None;
+    if let Err(failure) =
+        storage.confirm_action(&account.email, folder, &messages, SenderAction::Delete)
+    {
+        cache_warning = Some(format!(
+            "Messages expunged, but the mail cache could not update: {failure}"
+        ));
+    }
+    let refresh = (|| -> Result<()> {
+        let revision = storage.read_revision()?;
+        let (validity, flags) = mail.inventory(folder)?;
+        storage.inventory_since(&account.email, folder, validity, &flags, revision)?;
+        Ok(())
+    })();
+    if let Err(failure) = refresh
+        && cache_warning.is_none()
+    {
+        cache_warning = Some(format!(
+            "Messages expunged, but the folder cache could not refresh: {failure}"
+        ));
+    }
+    Ok(HeadlessOutcome {
+        affected_uids: uids,
+        destination: None,
+        cache_warning,
+    })
+}
+
 impl Outcome {
     pub fn refresh_destination(&self, account: &Account, queue: &super::sync_queue::SyncQueue) {
         if let Some(folder) = &self.destination {
