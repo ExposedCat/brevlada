@@ -268,7 +268,6 @@ pub fn card(
     let widget = column("message-row-widget");
     widget.set_vexpand(false);
     widget.set_valign(gtk::Align::Start);
-    let header = horizontal("message-header", theme::SMALL_SPACING);
     let body = gtk::Revealer::builder()
         .vexpand(false)
         .reveal_child(expanded || !threaded)
@@ -359,6 +358,8 @@ pub fn card(
             });
         }
     });
+    let identity = horizontal("message-header-identity", theme::SMALL_SPACING);
+    identity.set_valign(gtk::Align::Center);
     if threaded {
         let expand = button(
             if content.expanded.get() {
@@ -397,25 +398,51 @@ pub fn card(
                 }
             }
         });
-        header.append(&expand);
+        identity.append(&expand);
     }
     let (name, email) = display::sender(message);
-    let row = adw::ActionRow::builder()
-        .title(if message.is_draft {
-            format!("To: {}", message.recipients)
-        } else if own {
-            "Me".into()
-        } else {
-            display::sender_name(message)
-        })
-        .use_markup(false)
-        .hexpand(true)
-        .build();
-    if message.is_draft {
-        row.set_subtitle("Draft");
+    let avatar = adw::Avatar::new(
+        theme::AVATAR_SIZE,
+        Some(&display::sender_name(message)),
+        true,
+    );
+    avatar.add_css_class("message-avatar");
+    avatar.set_valign(gtk::Align::Center);
+    avatars.attach(&avatar, &senders::key(message));
+    identity.append(&avatar);
+    let sender = column("message-header-sender");
+    sender.set_spacing(2);
+    sender.set_valign(gtk::Align::Center);
+    sender.set_hexpand(true);
+    sender.set_margin_start(theme::SMALL_SPACING);
+    let title_text = if message.is_draft {
+        format!("To: {}", message.recipients)
+    } else if own {
+        "Me".into()
+    } else {
+        display::sender_name(message)
+    };
+    let title = super::label(&title_text, "message-header-title");
+    title.set_halign(gtk::Align::Fill);
+    title.set_tooltip_text(Some(&title_text));
+    sender.append(&title);
+    let subtitle_text = if message.is_draft {
+        Some("Draft".to_owned())
     } else if !own && !name.is_empty() && !email.is_empty() && name != email {
-        row.set_subtitle(&email);
+        Some(email)
+    } else {
+        None
+    };
+    if let Some(subtitle_text) = subtitle_text {
+        let subtitle = super::label(&subtitle_text, "dim-label");
+        subtitle.add_css_class("message-header-subtitle");
+        subtitle.set_halign(gtk::Align::Fill);
+        subtitle.set_tooltip_text(Some(&subtitle_text));
+        sender.append(&subtitle);
     }
+    identity.append(&sender);
+    let actions = horizontal("message-header-actions", theme::SMALL_SPACING);
+    actions.set_valign(gtk::Align::Center);
     for (icon, label, action) in [
         ("mail-reply-sender-symbolic", "Reply", Action::Reply),
         ("mail-reply-all-symbolic", "Reply All", Action::ReplyAll),
@@ -434,7 +461,7 @@ pub fn card(
                 }
             }
         });
-        row.add_suffix(&button);
+        actions.append(&button);
     }
     let weak = Rc::downgrade(&content);
     media_button.connect_clicked(move |_| {
@@ -442,7 +469,7 @@ pub fn card(
             content.download_media();
         }
     });
-    row.add_suffix(&media_button);
+    actions.append(&media_button);
     let date = gtk::Label::builder()
         .label(display::date(message, true))
         .halign(gtk::Align::End)
@@ -452,7 +479,6 @@ pub fn card(
     metadata.set_valign(gtk::Align::Center);
     metadata.append(&date);
     metadata.append(&icons);
-    row.add_suffix(&metadata);
     {
         let weak = Rc::downgrade(&content);
         unsubscribe_button.connect_clicked(move |button| {
@@ -469,17 +495,13 @@ pub fn card(
                 button.set_sensitive(true);
             }
         });
-        row.add_suffix(&unsubscribe_button);
     }
-    let avatar = adw::Avatar::new(
-        theme::AVATAR_SIZE,
-        Some(&display::sender_name(message)),
-        true,
+    let header = super::message_header::MessageHeader::new(
+        &identity,
+        &actions,
+        &unsubscribe_button,
+        &metadata,
     );
-    avatar.add_css_class("message-avatar");
-    avatars.attach(&avatar, &senders::key(message));
-    row.add_prefix(&avatar);
-    header.append(&row);
     widget.append(&header);
     widget.append(&body);
     content.show();
@@ -631,5 +653,177 @@ mod diagnostics {
         assert!(known.content.rendered.get());
         assert!(known.content.webview.borrow().is_none());
         window.close();
+    }
+
+    #[test]
+    #[ignore = "Requires a graphical session; measures message header wrapping and clipping"]
+    fn header_wraps_actions_without_crushing_sender_or_overflowing_narrow_panes() {
+        gtk::init().unwrap();
+        adw::init().unwrap();
+        let css = gtk::CssProvider::new();
+        css.load_from_string(theme::CSS);
+        gtk::style_context_add_provider_for_display(
+            &gtk::gdk::Display::default().unwrap(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        let message = Message {
+            sender: "Sweatcoin <mail@e-m.sweatco.in>".into(),
+            subject: "Your Sweatcoin earnings are paused".into(),
+            body_loaded: false,
+            remote_media: Some(true),
+            timestamp: chrono::Utc::now().timestamp(),
+            unsubscribe: Some(crate::models::Unsubscribe {
+                url: "https://example.com/unsubscribe".into(),
+                one_click: Some(true),
+            }),
+            ..Default::default()
+        };
+        let card = card(
+            &message,
+            true,
+            false,
+            false,
+            false,
+            &Avatars::new(|_| {}),
+            false,
+            false,
+            None,
+            String::new(),
+            || {},
+            |_, _| {},
+            || {},
+            |_| true,
+        );
+        let viewer = super::column("message-container");
+        viewer.append(&card.widget);
+        let root = super::column("message-viewer-root");
+        let scroll = super::super::scroll(&viewer);
+        root.append(&scroll);
+        let window = gtk::Window::builder()
+            .default_width(478)
+            .default_height(460)
+            .child(&root)
+            .build();
+        window.present();
+        let context = gtk::glib::MainContext::default();
+        let settle = |ms: u64| {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+            while std::time::Instant::now() < until {
+                while context.pending() {
+                    context.iteration(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle(400);
+
+        assert!(card.content.media_button.is_visible());
+        assert!(card.content.unsubscribe_button.is_visible());
+        let header = card.widget.first_child().unwrap();
+        let identity = header.first_child().unwrap();
+        let actions = identity.next_sibling().unwrap();
+        let unsubscribe = actions.next_sibling().unwrap();
+        let metadata = unsubscribe.next_sibling().unwrap();
+
+        let viewport_bounds = scroll.compute_bounds(&window).unwrap();
+        let card_bounds = card.widget.compute_bounds(&window).unwrap();
+        assert!(
+            card_bounds.width() <= viewport_bounds.width() + 0.5,
+            "card overflowed narrow viewport: card={card_bounds:?}, viewport={viewport_bounds:?}"
+        );
+        let id_bounds = identity.compute_bounds(&header).unwrap();
+        let act_bounds = actions.compute_bounds(&header).unwrap();
+        let unsub_bounds = unsubscribe.compute_bounds(&header).unwrap();
+        let meta_bounds = metadata.compute_bounds(&header).unwrap();
+        assert!(
+            id_bounds.width() >= 250.0,
+            "sender identity was crushed: {id_bounds:?}"
+        );
+        assert!(
+            id_bounds.height() <= 60.0,
+            "sender identity wrapped vertically: {id_bounds:?}"
+        );
+        assert!(
+            act_bounds.y() >= id_bounds.y() + id_bounds.height(),
+            "actions should wrap onto a second row at 478px: id={id_bounds:?}, actions={act_bounds:?}"
+        );
+        assert!(
+            (act_bounds.y() - unsub_bounds.y()).abs() <= 4.0,
+            "actions and unsubscribe should share the second row: actions={act_bounds:?}, unsub={unsub_bounds:?}"
+        );
+        assert!(
+            unsub_bounds.x() + unsub_bounds.width() <= header.width() as f32 + 0.5,
+            "unsubscribe clipped on right edge: unsub={unsub_bounds:?}, header_width={}",
+            header.width()
+        );
+        assert!(
+            meta_bounds.x() + meta_bounds.width() <= header.width() as f32 + 0.5,
+            "date clipped on right edge: meta={meta_bounds:?}, header_width={}",
+            header.width()
+        );
+
+        let unsub_win = unsubscribe.compute_bounds(&window).unwrap();
+        let picked = window
+            .pick(
+                f64::from(unsub_win.x() + unsub_win.width() / 2.0),
+                f64::from(unsub_win.y() + unsub_win.height() / 2.0),
+                gtk::PickFlags::DEFAULT,
+            )
+            .unwrap();
+        assert!(
+            picked == unsubscribe || picked.is_ancestor(&unsubscribe),
+            "unsubscribe button must be clickable, picked {}",
+            picked.type_().name()
+        );
+
+        let save_screenshot = |env_var: &str| {
+            if let Ok(path) = std::env::var(env_var) {
+                let paintable = gtk::WidgetPaintable::new(Some(&window));
+                let snapshot = gtk::Snapshot::new();
+                paintable.snapshot(&snapshot, window.width() as f64, window.height() as f64);
+                window
+                    .renderer()
+                    .unwrap()
+                    .render_texture(snapshot.to_node().unwrap(), None)
+                    .save_to_png(path)
+                    .unwrap();
+            }
+        };
+        save_screenshot("BREVLADA_HEADER_NARROW_SCREENSHOT");
+
+        window.set_default_size(800, 460);
+        settle(400);
+        let id_wide = identity.compute_bounds(&header).unwrap();
+        let act_wide = actions.compute_bounds(&header).unwrap();
+        let unsub_wide = unsubscribe.compute_bounds(&header).unwrap();
+        let meta_wide = metadata.compute_bounds(&header).unwrap();
+        assert!(
+            (act_wide.y() - id_wide.y()).abs() <= 16.0
+                && (unsub_wide.y() - id_wide.y()).abs() <= 16.0
+                && (meta_wide.y() - id_wide.y()).abs() <= 16.0,
+            "wide header must stay on one row: id={id_wide:?}, act={act_wide:?}, unsub={unsub_wide:?}, meta={meta_wide:?}"
+        );
+        assert!(
+            id_wide.x() + id_wide.width() <= act_wide.x()
+                && act_wide.x() + act_wide.width() <= unsub_wide.x()
+                && unsub_wide.x() + unsub_wide.width() <= meta_wide.x(),
+            "wide header items must not overlap: id={id_wide:?}, act={act_wide:?}, unsub={unsub_wide:?}, meta={meta_wide:?}"
+        );
+        save_screenshot("BREVLADA_HEADER_WIDE_SCREENSHOT");
+
+        window.set_default_size(280, 460);
+        settle(300);
+        let card_tiny = card.widget.compute_bounds(&window).unwrap();
+        let viewport_tiny = scroll.compute_bounds(&window).unwrap();
+        assert!(
+            card_tiny.width() <= viewport_tiny.width() + 0.5,
+            "card overflowed 280px viewport: card={card_tiny:?}, viewport={viewport_tiny:?}"
+        );
+
+        window.destroy();
+        super::super::clear(&viewer);
+        drop(card);
+        settle(100);
     }
 }

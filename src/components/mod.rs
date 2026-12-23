@@ -28,6 +28,7 @@ pub mod links;
 pub mod mail_shortcuts;
 pub mod mcp_settings;
 mod menu_item;
+mod message_header;
 mod message_row;
 pub mod motion;
 mod pane_state;

@@ -34,6 +34,10 @@
     box-shadow: var(--card-rim), var(--card-ambient);
 }
 
+.message-header {
+    padding: 10px 14px;
+}
+
 .parcel-card,
 .calendar-card,
 .ticket-card,
